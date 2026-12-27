@@ -11,7 +11,7 @@ import sys
 import threading
 from typing import Any, Callable
 
-from . import cdp, config, social_accounts
+from . import cdp, config, social_accounts, win32_sync
 
 
 def compute_window_bounds(
@@ -531,7 +531,8 @@ class SynchronizerManager:
                 "sync_clicks": self._sync_clicks,
                 "sync_scroll": self._sync_scroll,
                 "sync_keyboard": self._sync_keyboard,
-                "replicated_events": self._replicated_count,
+                "replicated_events": self._replicated_count + win32_sync.engine.replicated,
+                "win32_sync": win32_sync.engine.active,
                 "last_url": self._last_url,
                 "last_error": self._last_error,
             }
@@ -566,9 +567,23 @@ class SynchronizerManager:
             self._stop_event = threading.Event()
             self._thread = threading.Thread(target=self._loop, daemon=True, name="moltskin-synchronizer")
             self._thread.start()
+        # Whole-window input sync (tab strip / toolbar / menus / address
+        # bar): Win32 hooks replay master input to followers. CDP page
+        # sync then only carries committed IME text (fill events).
+        master_dir = dir_resolver(master_id)
+        master_pid = _read_profile_pid(master_dir) if master_dir else None
+        follower_pids = []
+        for fid in clean_followers:
+            fdir = dir_resolver(fid)
+            pid = _read_profile_pid(fdir) if fdir else None
+            if pid:
+                follower_pids.append(pid)
+        if master_pid and follower_pids:
+            win32_sync.engine.start(master_pid, follower_pids)
         return self.status()
 
     def stop(self) -> dict[str, Any]:
+        win32_sync.engine.stop()
         with self._lock:
             self._active = False
             ev = self._stop_event
@@ -674,7 +689,8 @@ class SynchronizerManager:
 
             batch: list[dict[str, Any]] = []
             cur_url = str(polled.get("url") or "")
-            if sync_url and cur_url.startswith(("http://", "https://")) and "/workbench/" not in cur_url:
+            win32_active = win32_sync.engine.active
+            if sync_url and not win32_active and cur_url.startswith(("http://", "https://")) and "/workbench/" not in cur_url:
                 with self._lock:
                     prev_url = self._last_url
                     if cur_url != prev_url:
@@ -684,7 +700,12 @@ class SynchronizerManager:
 
             for ev in polled.get("events") or []:
                 t = ev.get("type")
-                if t in ("click", "contextmenu") and sync_clicks:
+                if win32_active:
+                    # mouse/keyboard/wheel already replayed at OS level;
+                    # CDP only carries committed IME text into page inputs
+                    if t == "fill" and sync_kb:
+                        batch.append(ev)
+                elif t in ("click", "contextmenu") and sync_clicks:
                     batch.append(ev)
                 elif t in ("scroll_to", "wheel") and sync_scroll:
                     batch.append(ev)
