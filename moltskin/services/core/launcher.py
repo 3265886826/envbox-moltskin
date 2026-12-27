@@ -829,7 +829,18 @@ def _launch_impl(
                 raise LaunchError(
                     "PROXY_FAILED", "订阅节点配置无法解密，请刷新订阅后重试", 422
                 )
-            singbox = subscription_proxy.start_singbox(outbound, tag=session_id)
+            # Front-proxy relay: TCP nodes (VLESS/Reality) are often
+            # unreachable direct; dial through the system/local proxy
+            # like normal proxies do (relay_mode auto/always).
+            relay_url = None
+            # UDP nodes (HY2/TUIC) cannot detour through an HTTP front
+            # proxy; only relay TCP-based protocols.
+            if relay_mode != "off" and outbound.get("type") in (
+                    "vless", "vmess", "trojan", "shadowsocks", "anytls"):
+                candidates = subscription_proxy.local_relay_candidates()
+                relay_url = candidates[0] if candidates else None
+            singbox = subscription_proxy.start_singbox(
+                outbound, tag=session_id, relay_url=relay_url)
             _active_singbox[session_id] = singbox
             effective_proxy = {
                 **proxy,

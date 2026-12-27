@@ -247,7 +247,7 @@ def test_check_subscription_node_real_latency_and_failure(data_dir, monkeypatch)
             self.closed = True
 
     handle = FakeHandle()
-    monkeypatch.setattr(sp, "start_singbox", lambda outbound, tag="node": handle)
+    monkeypatch.setattr(sp, "start_singbox", lambda outbound, tag="node", relay_url=None: handle)
 
     class FakeResponse:
         def __init__(self, status_code, payload=None, text=""):
@@ -287,7 +287,7 @@ def test_check_subscription_node_real_latency_and_failure(data_dir, monkeypatch)
     assert result["latency_ms"] is not None and result["latency_ms"] >= 1
     assert handle.closed
 
-    def boom(outbound, tag="node"):
+    def boom(outbound, tag="node", relay_url=None):
         raise sp.SubscriptionProxyError("代理转发启动失败：boom")
 
     monkeypatch.setattr(sp, "start_singbox", boom)
@@ -360,3 +360,43 @@ def test_check_batch_includes_subscription_nodes(client, monkeypatch):
     assert results[0]["status"] == "ok" and results[0]["latency_ms"] == 88
     after = client.get("/api/v1/proxies").raise_for_status().json()["data"]
     assert after[0]["status"] == "ok" and after[0]["exit_ip"] == "203.0.113.9"
+
+
+def test_info_node_permanent_traffic_and_labels():
+    assert sp.is_info_node("永久流量:75.1G", "real.example")
+    assert sp.is_info_node("流量：100GB", "real.example")
+    assert sp.is_info_node("余额：10元", "real.example")
+    assert not sp.is_info_node("HK大流量专线", "real.example")
+    assert not sp.is_info_node("香港·AWS·1倍消耗", "real.example")
+    nodes = sp.parse_subscription(
+        "vless://u@a.example:443?security=reality&pbk=K&sid=ab#永久流量:75.1G\n"
+        "vless://u@b.example:443?security=reality&pbk=K&sid=ab#日本一区")
+    assert [n.name for n in nodes] == ["日本一区"]
+
+
+def test_vless_ws_early_data_and_flow_normalization():
+    vl = sp.parse_link(
+        "vless://u@h.example:443?security=tls&type=ws&path=%2Fws%3Fed%3D2048"
+        "&host=cdn.example&flow=xtls-rprx-vision&packetEncoding=xudp#WS")
+    assert vl is not None
+    assert vl.outbound["transport"] == {
+        "type": "ws", "path": "/ws", "max_early_data": 2048,
+        "early_data_header_name": "Sec-WebSocket-Protocol",
+        "headers": {"Host": "cdn.example"}}
+    assert "flow" not in vl.outbound
+    assert vl.outbound["packet_encoding"] == "xudp"
+    xh = sp.parse_link("vless://u@h.example:443?security=tls&type=xhttp#XH")
+    assert xh is not None and xh.outbound["transport"] == {"type": "xhttp"}
+
+
+def test_singbox_config_relay_detour():
+    cfg = sp.singbox_config(1080, {"type": "vless", "server": "a.example",
+                                   "server_port": 443, "uuid": "u"},
+                            relay_url="http://127.0.0.1:7897")
+    assert cfg["outbounds"][0]["detour"] == "relay"
+    assert cfg["outbounds"][1] == {"type": "http", "tag": "relay",
+                                   "server": "127.0.0.1", "server_port": 7897}
+    direct = sp.singbox_config(1080, {"type": "vless"})
+    assert "detour" not in direct["outbounds"][0]
+    assert sp.relay_outbound("socks5://u:p@127.0.0.1:10808")["type"] == "socks"
+    assert sp.relay_outbound("not a url") is None

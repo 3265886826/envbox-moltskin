@@ -206,10 +206,27 @@ def _tls_obj(server: str, q: dict[str, str]) -> dict[str, Any] | None:
     return tls
 
 
+def _ws_transport(path: str) -> dict[str, Any]:
+    """WS transport; Clash encodes early data as ``path?ed=2048`` which
+    sing-box needs as max_early_data, not as a literal query string."""
+    clean, _, query = (path or "/").partition("?")
+    transport: dict[str, Any] = {"type": "ws", "path": clean or "/"}
+    for part in query.split("&"):
+        if part.startswith("ed="):
+            try:
+                early = int(part[3:])
+            except ValueError:
+                early = 0
+            if early > 0:
+                transport["max_early_data"] = early
+                transport["early_data_header_name"] = "Sec-WebSocket-Protocol"
+    return transport
+
+
 def _transport_obj(q: dict[str, str]) -> dict[str, Any] | None:
     net = (q.get("type") or q.get("net") or "").lower()
     if net == "ws":
-        transport: dict[str, Any] = {"type": "ws", "path": q.get("path") or "/"}
+        transport = _ws_transport(q.get("path") or "/")
         if q.get("host"):
             transport["headers"] = {"Host": q["host"]}
         return transport
@@ -330,6 +347,8 @@ def parse_link(line: str) -> Node | None:
         )
         if qs.get("flow"):
             outbound["flow"] = qs["flow"]
+        if qs.get("packetEncoding"):
+            outbound["packet_encoding"] = qs["packetEncoding"]
         q = dict(qs)
         if scheme == "trojan" and "security" not in q:
             q["security"] = "tls"
@@ -337,6 +356,9 @@ def parse_link(line: str) -> Node | None:
             outbound["tls"] = tls
         if (transport := _transport_obj(q)) is not None:
             outbound["transport"] = transport
+        elif (qs.get("type") or "").lower() == "xhttp":
+            outbound["transport"] = {"type": "xhttp"}
+        _normalize_outbound(outbound)
         return Node(_name_or_endpoint(frag, host, port), scheme, host, port, outbound)
 
     if scheme in ("hysteria2", "hy2"):
@@ -487,6 +509,8 @@ def _clash_node(p: Any) -> Node | None:
         outbound = {"type": "vless", "server": host, "server_port": port, "uuid": s("uuid")}
         if s("flow"):
             outbound["flow"] = s("flow")
+        if s("packet-encoding"):
+            outbound["packet_encoding"] = s("packet-encoding")
     elif ty == "trojan":
         outbound = {"type": "trojan", "server": host, "server_port": port, "password": s("password")}
     elif ty == "hysteria2":
@@ -576,7 +600,12 @@ def _clash_node(p: Any) -> Node | None:
     if network == "ws":
         opts = p.get("ws-opts") if isinstance(p.get("ws-opts"), dict) else {}
         headers = opts.get("headers") if isinstance(opts.get("headers"), dict) else {}
-        transport: dict[str, Any] = {"type": "ws", "path": str(opts.get("path") or "/")}
+        transport = _ws_transport(str(opts.get("path") or "/"))
+        early = opts.get("max-early-data")
+        if isinstance(early, int) and early > 0:
+            transport["max_early_data"] = early
+            transport["early_data_header_name"] = str(
+                opts.get("early-data-header-name") or "Sec-WebSocket-Protocol")
         host_header = headers.get("Host") or headers.get("host")
         if host_header:
             transport["headers"] = {"Host": str(host_header)}
@@ -603,21 +632,58 @@ def _clash_node(p: Any) -> Node | None:
         outbound["transport"] = {"type": "httpupgrade",
                                  "path": str(opts.get("path") or "/"),
                                  "host": str(opts.get("host") or "")}
+    elif network == "xhttp":
+        # sing-box has no XHTTP transport; keep the node visible but make
+        # the checker report the real reason instead of a bare timeout.
+        outbound["transport"] = {"type": "xhttp"}
+    _normalize_outbound(outbound)
     return Node(name, ty, host, port, outbound)
 
 
+def _normalize_outbound(outbound: dict[str, Any]) -> None:
+    """Fix parameter combos sing-box rejects or silently mishandles."""
+    # xtls-rprx-vision flow only works over raw TCP; airports sometimes
+    # copy it onto ws/grpc nodes, which then never connect.
+    if outbound.get("transport") and outbound.get("flow"):
+        outbound.pop("flow", None)
+    tls = outbound.get("tls")
+    if isinstance(tls, dict) and isinstance(tls.get("reality"), dict):
+        # Reality negotiates h2; an airport alpn list starting with
+        # http/1.1 breaks the handshake.
+        if tls.get("alpn"):
+            tls["alpn"] = ["h2"]
+
+
 _INFO_KEYWORDS = (
-    "剩余流量", "流量重置", "流量用完", "套餐到期", "订阅到期", "到期时间",
-    "过期时间", "请勿连接", "不要连接", "勿连接", "官网", "剩余", "到期",
-    "过期", "套餐", "expire", "traffic left", "remaining traffic",
+    "剩余流量", "永久流量", "总流量", "已用流量", "可用流量", "流量剩余",
+    "流量重置", "流量用完", "套餐到期", "订阅到期", "到期时间", "过期时间",
+    "剩余天数", "有效期至", "请勿连接", "不要连接", "勿连接", "官网",
+    "防失联", "备用域名", "更新订阅", "请更新", "订阅信息", "账户信息",
+    "剩余", "到期", "过期", "套餐", "expire", "traffic left",
+    "remaining traffic",
+)
+
+# Info pseudo-nodes often read like a label + value: 永久流量:75.1G /
+# 流量：100GB / 到期：2027-01-01 / 余额：10元. Real nodes that merely
+# mention 流量 (HK大流量专线） must survive, so require the label shape.
+_INFO_LABEL_RE = re.compile(
+    r"(流量|到期|过期|有效期|余额|剩余|总计|已用|可用)\s*[:：]\s*"
+    r"[\d.,]+\s*(g|gb|t|tb|m|mb|元|天|%)?",
+    re.IGNORECASE,
+)
+_INFO_PREFIX_RE = re.compile(
+    r"^[\s\W_]*(永久|剩余|总|已用|可用)?流量([\s:：\d.,]+(g|gb|t|tb|m|mb)?)?\s*$",
+    re.IGNORECASE,
 )
 
 
 def is_info_node(name: str, server: str = "") -> bool:
-    """Airports inject pseudo-nodes （剩余流量/套餐到期/官网…); match on name alone
-    because some give them a real-looking server/port."""
+    """Airports inject pseudo-nodes （剩余流量/永久流量/套餐到期/官网…); match on
+    name alone because some give them a real-looking server/port."""
     low = (name or "").lower()
     if any(kw in low for kw in _INFO_KEYWORDS):
+        return True
+    if _INFO_LABEL_RE.search(low) or _INFO_PREFIX_RE.search(low):
         return True
     return (server or "") in ("127.0.0.1", "0.0.0.0", "example.com", "localhost", "") and (
         "流量" in low or "通知" in low or "公告" in low
@@ -1070,17 +1136,82 @@ def _extract_archive(archive: Path, dest_dir: Path) -> None:
             tf.extractall(dest, filter="data")
 
 
-def singbox_config(port: int, outbound: dict[str, Any]) -> dict[str, Any]:
+def relay_outbound(relay_url: str | None) -> dict[str, Any] | None:
+    """Local front proxy (Clash/v2rayN mixed port) as a sing-box outbound.
+
+    Many airport TCP nodes (VLESS/Reality especially) are unreachable
+    direct from mainland networks while UDP nodes (HY2/AnyTLS) pass;
+    dialing the node through the user's local proxy is the old EnvBox
+    前置线路 behaviour.
+    """
+    from urllib.parse import urlsplit
+
+    text = str(relay_url or "").strip()
+    if not text:
+        return None
+    if "://" not in text:
+        text = f"http://{text}"
+    parsed = urlsplit(text)
+    scheme = (parsed.scheme or "http").lower()
+    if scheme in ("socks", "socks5h"):
+        scheme = "socks5"
+    if scheme not in ("http", "https", "socks5"):
+        return None
+    host = (parsed.hostname or "").strip()
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if not host or not port or not 1 <= port <= 65535:
+        return None
+    outbound: dict[str, Any] = {
+        "type": "socks" if scheme == "socks5" else "http",
+        "tag": "relay",
+        "server": host,
+        "server_port": port,
+    }
+    if parsed.username:
+        outbound["username"] = unquote_plus(parsed.username)
+        outbound["password"] = unquote_plus(parsed.password or "")
+    if scheme == "https":
+        outbound["tls"] = {"enabled": True, "server_name": host}
+    return outbound
+
+
+def singbox_config(port: int, outbound: dict[str, Any],
+                   relay_url: str | None = None) -> dict[str, Any]:
     landing = dict(outbound)
     landing["tag"] = "landing"
+    outbounds = [landing]
+    relay = relay_outbound(relay_url)
+    if relay is not None:
+        landing["detour"] = "relay"
+        outbounds.append(relay)
     return {
         "log": {"level": "warn"},
         "inbounds": [{"type": "socks", "tag": "in",
                       "listen": "127.0.0.1", "listen_port": port}],
-        "outbounds": [landing],
+        "outbounds": outbounds,
         "route": {"final": "landing"},
         "dns": {"strategy": "ipv4_only"},
     }
+
+
+def local_relay_candidates() -> list[str]:
+    """System proxy first, then listening local proxy ports, deduped."""
+    candidates: list[str] = []
+    try:
+        from . import proxy_settings
+
+        system = proxy_settings.system_proxy_url()
+    except Exception:  # noqa: BLE001 - relay is best-effort
+        system = None
+    if system:
+        candidates.append(system)
+    for url in _local_proxy_fallbacks():
+        if url not in candidates:
+            candidates.append(url)
+    return [url for url in candidates if relay_outbound(url) is not None]
 
 
 def _free_port() -> int:
@@ -1190,6 +1321,7 @@ def start_singbox(
     tag: str = "node",
     bind_port: int | None = None,
     attempts: int = 3,
+    relay_url: str | None = None,
 ) -> SingBoxProcess:
     """Start sing-box for one outbound; verify a real SOCKS handshake.
 
@@ -1204,6 +1336,10 @@ def start_singbox(
         adopted = _adopt_singbox(bind_port)
         if adopted is not None:
             return adopted
+    if (outbound.get("transport") or {}).get("type") == "xhttp":
+        raise SubscriptionProxyError(
+            "该节点是 XHTTP 传输，sing-box 暂不支持，无法转发（请换同地区其他协议节点）"
+        )
     exe = ensure_singbox()
     safe_tag = re.sub(r"[^A-Za-z0-9_.-]+", "-", tag)[:60] or "node"
     run_dir = Path(config.DATA_DIR) / "singbox-run"
@@ -1215,7 +1351,7 @@ def start_singbox(
         cfg_path = run_dir / f"{stamp}.json"
         log_path = run_dir / f"{stamp}.log"
         cfg_path.write_text(
-            json.dumps(singbox_config(port, outbound), ensure_ascii=False),
+            json.dumps(singbox_config(port, outbound, relay_url), ensure_ascii=False),
             encoding="utf-8",
         )
         if sys.platform != "win32":

@@ -1063,7 +1063,11 @@ def check_subscription_node(
 ) -> dict[str, Any]:
     """Real speed test for a subscription node: temporary sing-box SOCKS
     inbound, timed generate_204 request, then exit-IP/geo probe through the
-    same tunnel. Latency is measured, never a placeholder 0ms."""
+    same tunnel. Latency is measured, never a placeholder 0ms.
+
+    Direct first; if that fails, retry dialing the node through a local
+    front proxy （前置线路） — TCP nodes such as VLESS/Reality are often
+    unreachable direct while HY2/AnyTLS pass."""
     from . import subscription_proxy
 
     failed: dict[str, Any] = {
@@ -1085,62 +1089,75 @@ def check_subscription_node(
     if outbound is None:
         failed["error"] = "订阅节点配置无法解密，请刷新订阅后重试"
         return failed
-    try:
-        handle = subscription_proxy.start_singbox(
-            outbound, tag=f"check-{proxy.get('id') or 'node'}"
-        )
-    except subscription_proxy.SubscriptionProxyError as exc:
-        failed["error"] = str(exc)
-        return failed
-    latency_ms: int | None = None
-    parsed: dict[str, Any] | None = None
-    last_error: str | None = None
-    try:
-        timeout = httpx.Timeout(12.0, connect=8.0)
-        with httpx.Client(
-            proxy=handle.socks_url,
-            timeout=timeout,
-            trust_env=False,
-            follow_redirects=True,
-            headers={"Accept": "application/json", "User-Agent": "curl/8.7.1"},
-        ) as client:
-            started = time.perf_counter()
-            try:
-                resp = client.get("https://www.gstatic.com/generate_204")
-                if resp.status_code in (200, 204):
-                    latency_ms = max(1, int((time.perf_counter() - started) * 1000))
-                else:
-                    last_error = f"generate_204 返回 HTTP {resp.status_code}"
-            except Exception as exc:  # noqa: BLE001
-                last_error = str(exc)
-            for url in _probe_urls_for_channel(channel):
+
+    def attempt(relay_url: str | None) -> dict[str, Any]:
+        try:
+            handle = subscription_proxy.start_singbox(
+                outbound, tag=f"check-{proxy.get('id') or 'node'}",
+                relay_url=relay_url,
+            )
+        except subscription_proxy.SubscriptionProxyError as exc:
+            return {**failed, "error": str(exc)}
+        latency_ms: int | None = None
+        parsed: dict[str, Any] | None = None
+        last_error: str | None = None
+        try:
+            timeout = httpx.Timeout(12.0, connect=8.0)
+            with httpx.Client(
+                proxy=handle.socks_url,
+                timeout=timeout,
+                trust_env=False,
+                follow_redirects=True,
+                headers={"Accept": "application/json", "User-Agent": "curl/8.7.1"},
+            ) as client:
                 started = time.perf_counter()
                 try:
-                    resp = client.get(url)
-                    resp.raise_for_status()
-                    parsed = _parse_probe_response(resp)
-                    if latency_ms is None:
+                    resp = client.get("https://www.gstatic.com/generate_204")
+                    if resp.status_code in (200, 204):
                         latency_ms = max(1, int((time.perf_counter() - started) * 1000))
-                    break
+                    else:
+                        last_error = f"generate_204 返回 HTTP {resp.status_code}"
                 except Exception as exc:  # noqa: BLE001
                     last_error = str(exc)
-        if parsed is None or latency_ms is None:
-            failed["latency_ms"] = latency_ms
-            failed["error"] = last_error or "订阅节点探测失败"
-            return failed
-        result = _enrich_with_local_geo(
-            parsed,
-            latency_ms,
-            allow_external_intel=(channel or "").strip().lower() != "ipify",
-            proxy_url=handle.socks_url,
-            require_proxy=True,
-        )
-        result["via_system_proxy"] = False
-        result["system_proxy"] = None
-        return result
-    finally:
-        handle.close()
+                for url in _probe_urls_for_channel(channel):
+                    started = time.perf_counter()
+                    try:
+                        resp = client.get(url)
+                        resp.raise_for_status()
+                        parsed = _parse_probe_response(resp)
+                        if latency_ms is None:
+                            latency_ms = max(1, int((time.perf_counter() - started) * 1000))
+                        break
+                    except Exception as exc:  # noqa: BLE001
+                        last_error = str(exc)
+            if parsed is None or latency_ms is None:
+                return {**failed, "latency_ms": latency_ms,
+                        "error": last_error or "订阅节点探测失败"}
+            result = _enrich_with_local_geo(
+                parsed,
+                latency_ms,
+                allow_external_intel=(channel or "").strip().lower() != "ipify",
+                proxy_url=handle.socks_url,
+                require_proxy=True,
+            )
+            result["via_system_proxy"] = bool(relay_url)
+            result["system_proxy"] = relay_url
+            return result
+        finally:
+            handle.close()
 
+    result = attempt(None)
+    if result["status"] in ("ok", "slow"):
+        return result
+    if "XHTTP" in str(result.get("error") or ""):
+        return result
+    if outbound.get("type") in ("hysteria2", "tuic", "hysteria"):
+        return result  # UDP nodes cannot detour through an HTTP front proxy
+    for relay_url in subscription_proxy.local_relay_candidates():
+        relayed = attempt(relay_url)
+        if relayed["status"] in ("ok", "slow"):
+            return relayed
+    return result
 
 def check_and_save(
     proxy: dict[str, Any],
