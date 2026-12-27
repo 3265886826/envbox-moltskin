@@ -1204,6 +1204,7 @@ def init_db() -> None:
                     conn.execute("BEGIN IMMEDIATE")
                 _repair_profiles(conn)
             _migrate_widevine_default_off(conn)
+            _migrate_duobox_default_zh_cn(conn)
             for key, value in config.DEFAULTS.items():
                 conn.execute(
                     "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",
@@ -2641,6 +2642,46 @@ def _migrate_widevine_default_off(conn: sqlite3.Connection) -> None:
                 "INSERT INTO settings(key, value) VALUES ('widevine_auto_migrated_notice', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (json.dumps(True),),
+            )
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (marker_key, json.dumps(True)),
+    )
+
+
+def _migrate_duobox_default_zh_cn(conn: sqlite3.Connection) -> None:
+    """One-time DuoBox migration: default browser language Simplified Chinese.
+
+    Profiles whose language came from exit-IP auto-alignment
+    (``locale_auto=1``, e.g. ja-JP on a Japan proxy) or was empty switch to
+    zh-CN; timezone is untouched and keeps following the exit IP. Explicit
+    manual languages (``locale_auto=0``) are preserved. The stored global
+    profile defaults likewise move from auto-IP/empty to fixed zh-CN.
+    """
+    marker_key = "_migration_duobox_default_zh_cn_v1"
+    if conn.execute("SELECT 1 FROM settings WHERE key = ?", (marker_key,)).fetchone():
+        return
+    conn.execute(
+        "UPDATE profiles SET browser_language = ? "
+        "WHERE COALESCE(locale_auto, 1) = 1 OR COALESCE(browser_language, '') = ''",
+        (config.DEFAULT_BROWSER_LANGUAGE,),
+    )
+    row = conn.execute("SELECT value FROM settings WHERE key = 'profile_defaults'").fetchone()
+    if row is not None:
+        try:
+            defs = json.loads(row["value"])
+        except (TypeError, json.JSONDecodeError):
+            defs = None
+        if isinstance(defs, dict) and (
+            str(defs.get("language_mode") or "auto_ip").lower() == "auto_ip"
+            or not str(defs.get("browser_language") or "").strip()
+        ):
+            defs["language_mode"] = "fixed"
+            defs["browser_language"] = config.DEFAULT_BROWSER_LANGUAGE
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = 'profile_defaults'",
+                (json.dumps(defs, ensure_ascii=False),),
             )
     conn.execute(
         "INSERT INTO settings(key, value) VALUES (?, ?) "

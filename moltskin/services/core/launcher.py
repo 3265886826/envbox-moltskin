@@ -883,7 +883,9 @@ def _launch_impl(
 
     follow_system_locale = (not locale_auto_flag) and _default_browser.is_protected_personal_profile(profile_id)
     if follow_system_locale:
-        pass
+        # DuoBox default UI language is Simplified Chinese even for the
+        # personal browser; an explicit manual language is preserved.
+        effective_language = effective_language or config.DEFAULT_BROWSER_LANGUAGE
     elif proxy:
         px_lang, px_tz = profile_defaults.resolve_ip_locale(
             proxy_country=str(proxy.get("country") or ""),
@@ -937,7 +939,7 @@ def _launch_impl(
             effective_language = effective_language or px_lang
     elif locale_auto_flag or not effective_language or not effective_timezone:
         defs = profile_defaults.get_profile_defaults()
-        lang_mode = defs.get("language_mode", "auto_ip")
+        lang_mode = defs.get("language_mode", "fixed")
         direct_probe_enabled = bool(db.get_setting("direct_ip_probe_enabled", True))
         if lang_mode == "auto_ip" and direct_probe_enabled:
             ip_lang, ip_tz = profile_defaults.resolve_ip_locale(
@@ -968,6 +970,7 @@ def _launch_impl(
                 )
                 effective_timezone = ip_tz or effective_timezone
 
+    effective_language = effective_language or config.DEFAULT_BROWSER_LANGUAGE
     geolocation_coords: tuple[float, float, float] | None = None
     if profile["geolocation"] == "custom":
         lat = profile["geolocation_latitude"]

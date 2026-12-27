@@ -16,7 +16,7 @@ from urllib.request import getproxies
 
 import httpx
 
-from . import db, geoip, proxy_settings, workbench_location
+from . import config, db, geoip, proxy_settings, workbench_location
 from .proxy_bridge import ProxyBridge
 from .proxy_settings import normalize_host
 from .secret_store import decrypt
@@ -1211,8 +1211,8 @@ def check_and_save(
                 params: list[Any] = [
                     result.get("timezone") or "",
                     result.get("timezone") or "",
-                    language or "",
-                    language or "",
+                    config.DEFAULT_BROWSER_LANGUAGE,
+                    config.DEFAULT_BROWSER_LANGUAGE,
                     db.now(),
                     proxy["id"],
                 ]

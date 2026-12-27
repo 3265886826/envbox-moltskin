@@ -824,7 +824,7 @@ function renderEngine(engine) {
   const installedHtml = (chromium?.installed_versions || []).map((b) => esc(b.version)).join("<br>") || "—";
   $("enginePanel").innerHTML = `
     <div class="st-stat-grid">
-      <div class="st-stat"><span class="st-stat-label">EnvBox Chromium 默认版本</span><span class="st-stat-val mono">${esc(version)}</span>
+      <div class="st-stat"><span class="st-stat-label">DuoBox Chromium 默认版本</span><span class="st-stat-val mono">${esc(version)}</span>
         ${!chromium?.available && chromium?.message ? `<span class="hint">${esc(chromium.message)}</span>` : ""}</div>
       <div class="st-stat"><span class="st-stat-label">本机运行环境</span><span class="st-stat-val mono">${esc(hostText)}</span></div>
       <div class="st-stat"><span class="st-stat-label">已安装的 Chromium 内核</span><span class="st-stat-val mono">${installedHtml}</span></div>
@@ -839,7 +839,7 @@ function hydrateProfileDefaultsForm(pd, engine) {
     const opts = [["", emptyLabel], ...(list || []).map((v) => [v, labelFn(v)])];
     el.innerHTML = opts.map(([val, lbl]) => `<option value="${esc(val)}">${esc(lbl)}</option>`).join("");
   };
-  fill("pdBrowserLanguage", info.browser_languages, "自动按 IP 匹配", (v) => (typeof regionLabel === "function" ? regionLabel(v) : v));
+  fill("pdBrowserLanguage", info.browser_languages, "简体中文（默认）", (v) => (typeof regionLabel === "function" ? regionLabel(v) : v));
   fill("pdBrowserTimezone", info.browser_timezones, "自动按 IP 匹配", (v) => (typeof regionLabel === "function" ? regionLabel(v) : v));
   fill("pdPlatform", info.chromium_platform_presets, "跟随本机系统", (v) => (typeof regionLabel === "function" ? regionLabel(v) : v));
   fill("pdWindowSize", info.browser_window_sizes, "浏览器默认");
@@ -847,8 +847,8 @@ function hydrateProfileDefaultsForm(pd, engine) {
   fill("pdWebgl", info.chromium_webgl_presets, "跟随系统", (v) => (typeof webglLabel === "function" ? webglLabel(v) : v.split("|")[0]));
 
   const d = pd || {};
-  if ($("pdLangMode")) $("pdLangMode").value = d.language_mode || "auto_ip";
-  if ($("pdBrowserLanguage")) $("pdBrowserLanguage").value = d.browser_language || "";
+  if ($("pdLangMode")) $("pdLangMode").value = d.language_mode || "fixed";
+  if ($("pdBrowserLanguage")) $("pdBrowserLanguage").value = d.browser_language || "zh-CN";
   if ($("pdBrowserTimezone")) $("pdBrowserTimezone").value = d.browser_timezone || "";
   if ($("pdStartupPage")) $("pdStartupPage").value = d.startup_page || "default";
   if ($("pdStartupUrls")) $("pdStartupUrls").value = Array.isArray(d.startup_urls) ? d.startup_urls.join("\n") : "";
@@ -896,7 +896,7 @@ $("pdCanvasNoise")?.addEventListener("change", syncProfileDefaultsNoiseTierUi);
 $("pdAudioNoise")?.addEventListener("change", syncProfileDefaultsNoiseTierUi);
 
 function syncProfileDefaultsLangState() {
-  const mode = $("pdLangMode")?.value || "auto_ip";
+  const mode = $("pdLangMode")?.value || "fixed";
   if ($("pdBrowserLanguage")) $("pdBrowserLanguage").disabled = mode !== "fixed";
 }
 
@@ -921,8 +921,8 @@ function collectProfileDefaultsForm() {
   const hwMode = $("pdHardwareMode")?.value || "random_auto";
   const isManualHw = hwMode === "manual";
   return {
-    language_mode: $("pdLangMode")?.value || "auto_ip",
-    browser_language: ($("pdLangMode")?.value === "fixed") ? ($("pdBrowserLanguage")?.value || "") : "",
+    language_mode: $("pdLangMode")?.value || "fixed",
+    browser_language: ($("pdBrowserLanguage")?.value || "zh-CN"),
     browser_timezone: $("pdBrowserTimezone")?.value || "",
     startup_page: startupPage,
     startup_urls: rawUrls,
@@ -1021,8 +1021,8 @@ $("pdResetBtn")?.addEventListener("click", async () => {
       method: "PUT",
       body: JSON.stringify({
         profile_defaults: {
-          language_mode: "auto_ip",
-          browser_language: "",
+          language_mode: "fixed",
+          browser_language: "zh-CN",
           browser_timezone: "",
           startup_page: "default",
           startup_urls: [],
@@ -1400,7 +1400,7 @@ function renderAppPlugins() {
           <span></span>
         </label>
       </div>
-      <p class="apc-desc">${esc(p.description || "EnvBox 可插拔工作台插件。")}</p>
+      <p class="apc-desc">${esc(p.description || "DuoBox 可插拔工作台插件。")}</p>
       <div class="apc-foot">
         <div class="apc-caps">${caps}</div>
         <div class="apc-ops">
@@ -1448,7 +1448,7 @@ if ($("appPluginsGrid")) {
       const pid = delBtn.dataset.appPluginRemove;
       const ok = await askConfirm({
         title: "移除本地插件目录",
-        text: `确定从 EnvBox 卸载本地插件 <strong>${esc(pid)}</strong> 吗？（不会删除磁盘源码文件）`,
+        text: `确定从 DuoBox 卸载本地插件 <strong>${esc(pid)}</strong> 吗？（不会删除磁盘源码文件）`,
         okText: "确认移除",
         danger: true,
       });

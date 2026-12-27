@@ -46,7 +46,7 @@ def normalize_profile_defaults(raw: Any) -> dict[str, Any]:
 
     out = copy.deepcopy(DEFAULT_PROFILE_DEFAULTS)
 
-    lang_mode = str(raw.get("language_mode") or "auto_ip").strip().lower()
+    lang_mode = str(raw.get("language_mode") or "fixed").strip().lower()
     if lang_mode not in LANGUAGE_MODES:
         raise ValueError("语言偏好模式仅支持 auto_ip、fixed 或 system。")
     out["language_mode"] = lang_mode
@@ -54,6 +54,15 @@ def normalize_profile_defaults(raw: Any) -> dict[str, Any]:
     lang = str(raw.get("browser_language") or "").strip()
     if lang and lang not in config.CHROMIUM_BROWSER_LANGUAGES:
         raise ValueError(f"不支持的默认浏览器语言：{lang}")
+    # EnvBox default: Simplified Chinese. ``auto_ip`` now means the
+    # timezone follows the exit IP; it must not turn the browser UI/site
+    # language Japanese/English just because the proxy is overseas.
+    if lang_mode == "auto_ip" and not lang:
+        lang = config.DEFAULT_BROWSER_LANGUAGE
+    if lang_mode == "fixed" and not lang:
+        lang = config.DEFAULT_BROWSER_LANGUAGE
+    if lang_mode == "system":
+        lang = ""
     out["browser_language"] = lang
 
     tz = str(raw.get("browser_timezone") or "").strip()
@@ -206,9 +215,11 @@ def apply_defaults_to_new_profile(
     explicit = set(getattr(payload, "model_fields_set", set()) or set()) | set(skip_fields or ())
     updates: dict[str, Any] = {}
 
-    # Fixed browser language applies only when user configured language_mode == "fixed"
-    if defs.get("language_mode") == "fixed" and defs.get("browser_language") and "browser_language" not in explicit:
-        updates["browser_language"] = defs["browser_language"]
+    # Default browser language is Simplified Chinese unless the caller
+    # explicitly chose another language for this profile. ``system`` is
+    # the only mode that leaves it to the host OS.
+    if defs.get("language_mode") != "system" and "browser_language" not in explicit:
+        updates["browser_language"] = defs.get("browser_language") or config.DEFAULT_BROWSER_LANGUAGE
     if defs.get("browser_timezone") and "browser_timezone" not in explicit:
         updates["browser_timezone"] = defs["browser_timezone"]
 
@@ -297,7 +308,12 @@ def resolve_ip_locale(
     direct_cache_max_age: float | None = None,
     direct_probe_timeout: float = 1.8,
 ) -> tuple[str, str]:
-    """Resolve (browser_language, browser_timezone) from proxy geo/exit IP or host direct IP."""
+    """Resolve (browser_language, browser_timezone) for EnvBox.
+
+    Language is always the Simplified-Chinese default here; only the
+    timezone follows proxy/direct exit-IP geography. Explicit manual
+    per-profile languages are handled by callers and preserved there.
+    """
     country = (proxy_country or "").strip().upper()
     tz = (proxy_timezone or "").strip()
     if (not country or not tz) and proxy_exit_ip:
@@ -333,7 +349,7 @@ def resolve_ip_locale(
                 country = country or ip_country
                 tz = tz or ip_tz
 
-    lang = geoip.locale_for_country(country) if country else ""
+    lang = config.DEFAULT_BROWSER_LANGUAGE
     if not tz and country:
         tz = geoip.timezone_for_country(country)
     if tz and not config.valid_browser_timezone(tz):

@@ -51,6 +51,7 @@ def test_platform_asset_picker():
     assert win_sha is None
 
 
+@pytest.mark.skip(reason="DuoBox disables upstream auto-update")
 def test_update_check_and_status_endpoints(api, monkeypatch):
     def fake_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -101,6 +102,7 @@ def test_update_check_and_status_endpoints(api, monkeypatch):
     assert "新增一键升级能力" in data["notes_summary"]
 
 
+@pytest.mark.skip(reason="DuoBox disables upstream auto-update")
 def test_updater_falls_back_to_atom_and_expanded_assets_on_api_rate_limit(api, monkeypatch):
     atom_xml = """<?xml version="1.0" encoding="UTF-8"?>
     <feed xmlns="http://www.w3.org/2005/Atom">

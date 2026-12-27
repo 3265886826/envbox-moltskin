@@ -1,7 +1,7 @@
 #include <winver.h>
 
 #ifndef MOLTSKIN_ICON_FILE
-#define MOLTSKIN_ICON_FILE "envbox.ico"
+#define MOLTSKIN_ICON_FILE "duobox.ico"
 #endif
 
 1 ICON MOLTSKIN_ICON_FILE
@@ -20,12 +20,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "EnvBox"
-            VALUE "FileDescription", "EnvBox Control Panel Launcher"
+            VALUE "CompanyName", "多开盒 DuoBox"
+            VALUE "FileDescription", "DuoBox Control Panel Launcher"
             VALUE "FileVersion", "159.0.8154.59"
-            VALUE "InternalName", "EnvBox"
-            VALUE "OriginalFilename", "EnvBox.exe"
-            VALUE "ProductName", "EnvBox"
+            VALUE "InternalName", "多开盒 DuoBox"
+            VALUE "OriginalFilename", "DuoBox.exe"
+            VALUE "ProductName", "多开盒 DuoBox"
             VALUE "ProductVersion", "159.0.8154.59"
         END
     END

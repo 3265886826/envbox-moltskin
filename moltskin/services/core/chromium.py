@@ -160,6 +160,50 @@ def ensure_native_translate_preferences(
         return False
 
 
+def ensure_browser_language_preferences(profile_dir: Path, language: str = "") -> bool:
+    """Force Chromium UI language prefs for this profile.
+
+    Existing profiles created under exit-IP alignment may carry
+    ``intl.app_locale=ja`` / ``intl.accept_languages=ja,...`` in
+    Preferences, which keeps menus/settings Japanese even after the
+    profile language switches to zh-CN. Rewrite both on every launch to
+    the effective language (DuoBox default zh-CN; explicit manual
+    languages preserved by callers).
+    """
+    lang = str(language or "").strip() or config.DEFAULT_BROWSER_LANGUAGE
+    try:
+        default_dir = Path(profile_dir) / "Default"
+        default_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        prefs_path = default_dir / "Preferences"
+        prefs: dict[str, object] = {}
+        if prefs_path.is_file():
+            try:
+                loaded = json.loads(prefs_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    prefs = loaded
+            except (OSError, ValueError):
+                return False
+        intl = prefs.get("intl")
+        if not isinstance(intl, dict):
+            intl = {}
+            prefs["intl"] = intl
+        accept = lang
+        if "-" in lang:
+            base = lang.split("-", 1)[0]
+            if base and base != lang:
+                accept = f"{lang},{base}"
+        if intl.get("app_locale") == lang and intl.get("accept_languages") == accept:
+            return False
+        intl["app_locale"] = lang
+        intl["accept_languages"] = accept
+        tmp_path = default_dir / f".Preferences.lang.{os.getpid()}.tmp"
+        tmp_path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
+        tmp_path.replace(prefs_path)
+        return True
+    except OSError:
+        return False
+
+
 def prepare_launch(profile_dir: Path, local_fonts: str, headless: bool, *,
                    chromium_version: str = "", chromium_user_agent: str = "",
                    proxy_server: str | None = None,
@@ -274,6 +318,7 @@ def prepare_launch(profile_dir: Path, local_fonts: str, headless: bool, *,
     native_tr_active = bool(
         native_translate_enabled and native_translate_script_url and native_translate_security_origin
     )
+    ensure_browser_language_preferences(profile_dir, browser_language)
     ensure_native_translate_preferences(
         profile_dir,
         enabled=native_tr_active,
@@ -429,6 +474,8 @@ def prepare_launch(profile_dir: Path, local_fonts: str, headless: bool, *,
         ])
     if blink_settings:
         args.append("--blink-settings=" + ",".join(blink_settings))
+    effective_ui_language = browser_language or config.DEFAULT_BROWSER_LANGUAGE
+    args.append(f"--lang={effective_ui_language}")
     if browser_language:
         accept_lang = browser_language
         if "-" in browser_language:

@@ -520,7 +520,7 @@ function _renderSingleMonitorUrlBar(pid) {
   if (!rawUrl || rawUrl === "about:blank" || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/workbench\//i.test(rawUrl)) {
     bar.hidden = !tabCount;
     if (tabCount) {
-      bar.innerHTML = `<span class="mon-url-text">EnvBox 起始页</span><span class="mon-tab-badge">${tabCount} 页</span>`;
+      bar.innerHTML = `<span class="mon-url-text">DuoBox 起始页</span><span class="mon-tab-badge">${tabCount} 页</span>`;
     }
     return;
   }

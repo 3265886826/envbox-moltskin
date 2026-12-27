@@ -295,12 +295,12 @@ def test_issue98_create_profile_never_promotes_locale_auto_in_system_or_fixed_mo
 
         # 4. language_mode == "auto_ip" + NO manual locale + bound US proxy -> locale_auto == 1 & follows JP rebind
         p_auto = client.post("/api/v1/profiles", json={"name": "AutoIP", "proxy_id": px_us}).raise_for_status().json()["data"]
-        assert p_auto["browser_language"] == "en-US"
+        assert p_auto["browser_language"] == "zh-CN"
         assert p_auto["browser_timezone"] == "America/New_York"
         with db.session() as conn:
             assert int(conn.execute("SELECT locale_auto FROM profiles WHERE id=?", (p_auto["id"],)).fetchone()["locale_auto"]) == 1
         p_auto_jp = client.patch(f"/api/v1/profiles/{p_auto['id']}", json={"proxy_id": px_jp}).raise_for_status().json()["data"]
-        assert p_auto_jp["browser_language"] == "ja-JP"
+        assert p_auto_jp["browser_language"] == "zh-CN"
         assert p_auto_jp["browser_timezone"] == "Asia/Tokyo"
 
 

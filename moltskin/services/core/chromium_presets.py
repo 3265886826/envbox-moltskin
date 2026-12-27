@@ -1270,10 +1270,8 @@ def generate_chromium_preset(
     major = _installed_major_version(chromium_version)
     ua = config.validate_chromium_user_agent(_reduced_user_agent(target_os, major, chosen_platform))
 
-    # Align website language (and therefore Chromium's default SpeechSynthesis voice)
-    # plus timezone strictly to the bound proxy's IP geo when known; otherwise leave
-    # empty ("") so Moltskin dynamically auto-matches the real proxy/direct exit IP
-    # instead of rolling a random unrelated region (Issue #14).
+    # EnvBox: browser/UI language always defaults to Simplified Chinese;
+    # only timezone follows the bound proxy's IP geo.
     px_country = (proxy_country or "").strip().upper()
     px_tz = (proxy_timezone or "").strip()
     px_ip = (proxy_exit_ip or "").strip()
@@ -1282,15 +1280,13 @@ def generate_chromium_preset(
         px_country = px_country or ip_country
         px_tz = px_tz or ip_tz
     if px_country or px_tz:
-        derived_lang = geoip.locale_for_country(px_country) if px_country else ""
-        if derived_lang and derived_lang not in config.CHROMIUM_BROWSER_LANGUAGES:
-            derived_lang = "en-US"
+        derived_lang = config.DEFAULT_BROWSER_LANGUAGE
         derived_tz = px_tz if (px_tz and config.valid_browser_timezone(px_tz)) else ""
         if not derived_tz and px_country:
             derived_tz = geoip.timezone_for_country(px_country)
         browser_language, browser_timezone = derived_lang, derived_tz
     else:
-        browser_language, browser_timezone = "", ""
+        browser_language, browser_timezone = config.DEFAULT_BROWSER_LANGUAGE, ""
 
     tls_native_aligned = target_os != "ios"
     if target_os == "android":

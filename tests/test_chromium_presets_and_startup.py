@@ -60,7 +60,7 @@ def test_chromium_preset_generator_consistency_across_os_families(api):
             assert preset["webrtc_policy"] == "proxy"
             # Without a bound proxy's IP geo, preset leaves language & timezone empty
             # ("auto-match IP") instead of rolling a random unrelated region (Issue #14).
-            assert preset["browser_language"] == ""
+            assert preset["browser_language"] == "zh-CN"
             assert preset["browser_timezone"] == ""
 
     # Isolation tier explicitly enables deterministic Canvas + Audio noise.
@@ -92,7 +92,7 @@ def test_chromium_preset_generator_consistency_across_os_families(api):
     )
     assert proxy_preset_resp.status_code == 200, proxy_preset_resp.text
     proxy_preset = proxy_preset_resp.json()["data"]
-    assert proxy_preset["browser_language"] == "ja-JP"
+    assert proxy_preset["browser_language"] == "zh-CN"
     assert proxy_preset["browser_timezone"] == "Asia/Tokyo"
 
     # Creating and randomizing an existing stopped Chromium profile via API.
@@ -112,7 +112,7 @@ def test_chromium_preset_generator_consistency_across_os_families(api):
     assert updated["geolocation"] == "auto"
     # Issue #121: a direct profile keeps its standard WebRTC policy instead of being flipped to proxy.
     assert updated["webrtc_policy"] == "standard"
-    assert updated["browser_language"] == ""
+    assert updated["browser_language"] == "zh-CN"
     assert updated["browser_timezone"] == ""
     with db.session() as conn:
         row = conn.execute("SELECT locale_auto FROM profiles WHERE id=?", (pid,)).fetchone()
@@ -462,7 +462,7 @@ def test_proxy_region_switch_updates_auto_timezone_while_preserving_manual_lock(
     p_auto_1 = api.get(f"/api/v1/profiles/{auto_pid}").json()["data"]
     p_man_1 = api.get(f"/api/v1/profiles/{manual_pid}").json()["data"]
     assert p_auto_1["browser_timezone"] == "America/Los_Angeles"
-    assert p_auto_1["browser_language"] == "en-US"
+    assert p_auto_1["browser_language"] == "zh-CN"
     assert p_man_1["browser_timezone"] == "Europe/London"
     assert p_man_1["browser_language"] == "en-GB"
 
@@ -486,7 +486,7 @@ def test_proxy_region_switch_updates_auto_timezone_while_preserving_manual_lock(
     p_auto_2 = api.get(f"/api/v1/profiles/{auto_pid}").json()["data"]
     p_man_2 = api.get(f"/api/v1/profiles/{manual_pid}").json()["data"]
     assert p_auto_2["browser_timezone"] == "Asia/Tokyo"
-    assert p_auto_2["browser_language"] == "ja-JP"
+    assert p_auto_2["browser_language"] == "zh-CN"
     assert p_man_2["browser_timezone"] == "Europe/London"
     assert p_man_2["browser_language"] == "en-GB"
 

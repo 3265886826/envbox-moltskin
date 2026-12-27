@@ -35,7 +35,8 @@ def test_global_profile_defaults_settings_and_new_profile_inheritance(data_dir: 
     with TestClient(app) as client:
         # 1. Default settings expose normalized profile_defaults with auto_ip mode
         s0 = client.get("/api/v1/settings", headers=hdr).json()["data"]
-        assert s0["profile_defaults"]["language_mode"] == "auto_ip"
+        assert s0["profile_defaults"]["language_mode"] == "fixed"
+        assert s0["profile_defaults"]["browser_language"] == "zh-CN"
         assert s0["profile_defaults"]["startup_page"] == "default"
 
         # 2. Invalid startup URL or UA is rejected cleanly with 422
@@ -133,7 +134,7 @@ def test_auto_ip_language_resolves_proxy_country_exit_ip_and_cached_direct_ip(da
             conn.execute("UPDATE proxies SET country='KR', timezone='Asia/Seoul' WHERE id=?", (px_kr,))
 
         p_kr = client.post("/api/v1/profiles", json={"name": "KR-Shop", "proxy_id": px_kr}, headers=hdr).json()["data"]
-        assert p_kr["browser_language"] == "ko-KR"
+        assert p_kr["browser_language"] == "zh-CN"
         assert p_kr["browser_timezone"] == "Asia/Seoul"
 
         # Case B: Proxy with empty country but known exit_ip -> offline GeoIP resolves language & timezone
@@ -147,7 +148,7 @@ def test_auto_ip_language_resolves_proxy_country_exit_ip_and_cached_direct_ip(da
 
         monkeypatch.setattr(geoip, "country_and_timezone_for_ip", lambda ip: ("JP", "Asia/Tokyo") if ip == "203.0.113.55" else ("", ""))
         p_jp = client.post("/api/v1/profiles", json={"name": "JP-Shop", "proxy_id": px_jp}, headers=hdr).json()["data"]
-        assert p_jp["browser_language"] == "ja-JP"
+        assert p_jp["browser_language"] == "zh-CN"
         assert p_jp["browser_timezone"] == "Asia/Tokyo"
 
         # Case C: Direct network (no proxy) with cached host direct IP -> auto-matches cached exit IP language
@@ -160,11 +161,11 @@ def test_auto_ip_language_resolves_proxy_country_exit_ip_and_cached_direct_ip(da
             )
         try:
             p_us = client.post("/api/v1/profiles", json={"name": "Direct-US"}, headers=hdr).json()["data"]
-            assert p_us["browser_language"] == "en-US"
+            assert p_us["browser_language"] == "zh-CN"
             assert p_us["browser_timezone"] == "America/Los_Angeles"
             with proxy_checker._direct_cache_lock:
                 proxy_checker._direct_cache.clear()
-            assert profile_defaults.resolve_ip_locale(allow_cached_direct_ip=True) == ("", "")
+            assert profile_defaults.resolve_ip_locale(allow_cached_direct_ip=True) == ("zh-CN", "")
         finally:
             with proxy_checker._direct_cache_lock:
                 proxy_checker._direct_cache.clear()
@@ -179,7 +180,7 @@ def test_direct_ip_cache_accepts_status_ok_and_country_timezone_fallback(data_di
 
     # Country-only proxy geo (timezone empty) must still derive the country's timezone, never random NY/London.
     assert profile_defaults.resolve_ip_locale(proxy_country="SG", proxy_timezone="", allow_cached_direct_ip=False) == (
-        "en-GB",
+        "zh-CN",
         "Asia/Singapore",
     )
 
@@ -193,7 +194,7 @@ def test_direct_ip_cache_accepts_status_ok_and_country_timezone_fallback(data_di
         cached = proxy_checker.cached_direct_ip()
         assert cached is not None
         assert cached["country"] == "SG"
-        assert profile_defaults.resolve_ip_locale(allow_cached_direct_ip=True) == ("en-GB", "Asia/Singapore")
+        assert profile_defaults.resolve_ip_locale(allow_cached_direct_ip=True) == ("zh-CN", "Asia/Singapore")
     finally:
         with proxy_checker._direct_cache_lock:
             proxy_checker._direct_cache.pop("ipinfo|direct_real", None)
@@ -212,7 +213,7 @@ def test_preset_draft_plus_proxy_never_locks_random_locale(data_dir: Path):
         )
         assert prev.status_code == 200, prev.text
         preset = prev.json()["data"]["preset"]
-        assert preset["browser_language"] == ""
+        assert preset["browser_language"] == "zh-CN"
         assert preset["browser_timezone"] == ""
 
         px_sg = client.post(
@@ -235,7 +236,7 @@ def test_preset_draft_plus_proxy_never_locks_random_locale(data_dir: Path):
         )
         assert created.status_code == 201, created.text
         prof = created.json()["data"]
-        assert prof["browser_language"] == "en-GB"
+        assert prof["browser_language"] == "zh-CN"
         assert prof["browser_timezone"] == "Asia/Singapore"
         with db.session() as conn:
             row = conn.execute("SELECT locale_auto FROM profiles WHERE id=?", (prof["id"],)).fetchone()
@@ -297,16 +298,16 @@ def test_direct_ip_cache_max_age_and_check_and_save_exclude_and_no_fail_overwrit
         assert res_ok["timezone"] == "Asia/Singapore"
         p1_after = client.get(f"/api/v1/profiles/{p1['id']}", headers=hdr).json()["data"]
         p2_after = client.get(f"/api/v1/profiles/{p2['id']}", headers=hdr).json()["data"]
-        assert p1_after["browser_language"] == ""
+        assert p1_after["browser_language"] == "zh-CN"
         assert p1_after["browser_timezone"] == ""
-        assert p2_after["browser_language"] == "en-GB"
+        assert p2_after["browser_language"] == "zh-CN"
         assert p2_after["browser_timezone"] == "Asia/Singapore"
 
         # 4. align-proxy endpoint also falls back to country timezone when probe omits timezone
         aligned = client.post(f"/api/v1/profiles/{p1['id']}/align-proxy", headers=hdr)
         assert aligned.status_code == 200, aligned.text
         assert aligned.json()["data"]["browser_timezone"] == "Asia/Singapore"
-        assert aligned.json()["data"]["browser_language"] == "en-GB"
+        assert aligned.json()["data"]["browser_language"] == "zh-CN"
 
 
 def test_launcher_partial_manual_locale_and_unchecked_proxy_launch(data_dir: Path, monkeypatch):
@@ -368,10 +369,10 @@ def test_launcher_partial_manual_locale_and_unchecked_proxy_launch(data_dir: Pat
         captured.clear()
         sess1 = launcher.launch(p_px["id"], background=True)
         assert sess1["session_id"]
-        assert captured == {"lang": "ja-JP", "tz": "Asia/Tokyo"}
+        assert captured == {"lang": "zh-CN", "tz": "Asia/Tokyo"}
         with db.session() as conn:
             p_px_after = conn.execute("SELECT browser_language, browser_timezone FROM profiles WHERE id=?", (p_px["id"],)).fetchone()
-        assert p_px_after["browser_language"] == "ja-JP"
+        assert p_px_after["browser_language"] == "zh-CN"
         assert p_px_after["browser_timezone"] == "Asia/Tokyo"
 
         monkeypatch.setattr(
@@ -485,7 +486,7 @@ def test_direct_ip_probe_disabled_setting_and_stale_while_revalidate(data_dir: P
             allow_live_direct_ip=True,
             direct_cache_max_age=300.0,
         )
-        assert (lang, tz) == ("ja-JP", "Asia/Tokyo")
+        assert (lang, tz) == ("zh-CN", "Asia/Tokyo")
         assert warm_calls == ["ipinfo"]
     finally:
         with proxy_checker._direct_cache_lock:
@@ -579,7 +580,7 @@ def test_profile_defaults_hardware_mode_random_coherent_and_preserves_fixed_reci
             # Fixed recipe strictly preserved
             if same_os_mac:
                 assert p["chromium_user_agent"] == ""
-            assert p["browser_language"] == ""
+            assert p["browser_language"] == "zh-CN"
             assert p["browser_timezone"] == ""
             assert p["local_fonts"] == "restricted"
             assert p["webrtc_policy"] == "proxy"

@@ -268,6 +268,8 @@ FORCE_HEADLESS = os.environ.get("MOLTSKIN_HEADLESS", "").strip().lower() in ("1"
 OPEN_MANAGER = os.environ.get("MOLTSKIN_OPEN_MANAGER", "1").strip().lower() not in ("0", "false", "no", "off")
 
 # 运行时默认值，可被 settings 表覆盖
+DEFAULT_BROWSER_LANGUAGE = "zh-CN"
+
 DEFAULTS = {
     "max_concurrent": 10,
     "batch_concurrency": 5,
@@ -303,8 +305,10 @@ DEFAULTS = {
     "social_notify_webhook_url": "",
     "social_missed_grace_minutes": 60,
     "profile_defaults": {
-        "language_mode": "auto_ip",
-        "browser_language": "",
+        # EnvBox: UI/site language defaults to Simplified Chinese. Exit-IP
+        # alignment still follows timezone/geolocation, never language.
+        "language_mode": "fixed",
+        "browser_language": "zh-CN",
         "browser_timezone": "",
         "startup_page": "default",
         "startup_urls": [],

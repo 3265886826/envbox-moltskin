@@ -39,7 +39,7 @@ GITHUB_RELEASES_API = os.environ.get(
 EXPECTED_APPLE_TEAM_ID = "XB63DYMB2Y"
 DEFAULT_OSS_BUNDLE_ID = "org.moltskin.app"
 _CUSTOM_CHANNEL_BLOCK_MSG = (
-    "EnvBox 已禁用上游自动更新，更新请使用 EnvBox 安装包。"
+    "多开盒 DuoBox 已禁用上游自动更新，更新请使用 DuoBox 安装包。"
 )
 
 _STAGE_WEIGHT = {

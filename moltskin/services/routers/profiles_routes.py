@@ -414,10 +414,18 @@ def create_profile(payload: NewProfile):
                 if (effective.proxy_id and effective.webrtc_policy == "standard" and can_auto_webrtc_ip)
                 else effective.webrtc_policy
             )
-            lang_mode = global_defs.get("language_mode", "auto_ip")
-            has_manual_locale = bool((effective.browser_timezone or "").strip() or (effective.browser_language or "").strip())
-            locale_auto_val = 0 if (has_manual_locale or lang_mode != "auto_ip") else 1
-            eff_lang = effective.browser_language
+            lang_mode = global_defs.get("language_mode", "fixed")
+            # locale_auto now tracks timezone auto-alignment only. A zh-CN
+            # language (the DuoBox default) must not disable timezone sync;
+            # only an explicit non-default language / manual timezone does.
+            has_manual_locale = bool((effective.browser_timezone or "").strip() or ((effective.browser_language or "").strip() not in ("", config.DEFAULT_BROWSER_LANGUAGE)))
+            eff_lang = effective.browser_language or ("" if lang_mode == "system" else config.DEFAULT_BROWSER_LANGUAGE)
+            # Fixed zh-CN (DuoBox default): timezone still follows exit IP.
+            # Fixed non-Chinese / system / manual locale: no auto alignment.
+            locale_auto_val = 0 if (
+                has_manual_locale or lang_mode == "system"
+                or (lang_mode == "fixed" and eff_lang != config.DEFAULT_BROWSER_LANGUAGE)
+            ) else 1
             eff_tz = effective.browser_timezone
             if effective.proxy_id:
                 p_geo = conn.execute("SELECT timezone, country, exit_ip FROM proxies WHERE id=?", (effective.proxy_id,)).fetchone()
@@ -430,10 +438,10 @@ def create_profile(payload: NewProfile):
                     )
                     if locale_auto_val == 1:
                         eff_tz = eff_tz or px_tz
-                        eff_lang = eff_lang or px_lang
-            elif locale_auto_val == 1 and lang_mode == "auto_ip":
+                        eff_lang = eff_lang or config.DEFAULT_BROWSER_LANGUAGE
+            elif locale_auto_val == 1:
                 ip_lang, ip_tz = profile_defaults.resolve_ip_locale(allow_cached_direct_ip=True)
-                eff_lang = eff_lang or ip_lang
+                eff_lang = eff_lang or config.DEFAULT_BROWSER_LANGUAGE
                 eff_tz = eff_tz or ip_tz
             try:
                 conn.execute(
@@ -536,7 +544,9 @@ def update_profile(profile_id: str, payload: ProfileUpdate):
     if "browser_timezone" in fields or "browser_language" in fields:
         next_tz = fields.get("browser_timezone", row["browser_timezone"]) or ""
         next_lang = fields.get("browser_language", row["browser_language"]) or ""
-        fields["locale_auto"] = 1 if (not next_tz and not next_lang) else 0
+        fields["locale_auto"] = 1 if (not next_tz and next_lang in ("", config.DEFAULT_BROWSER_LANGUAGE)) else 0
+        if not next_lang:
+            fields["browser_language"] = config.DEFAULT_BROWSER_LANGUAGE
     elif "proxy_id" in fields and fields["proxy_id"] != row["proxy_id"] and row_locale_auto == 1:
         if fields["proxy_id"]:
             with db.session() as conn:
@@ -549,10 +559,10 @@ def update_profile(profile_id: str, payload: ProfileUpdate):
                     allow_cached_direct_ip=False,
                 )
                 fields["browser_timezone"] = px_tz
-                fields["browser_language"] = px_lang
+                fields["browser_language"] = config.DEFAULT_BROWSER_LANGUAGE
         else:
             fields["browser_timezone"] = ""
-            fields["browser_language"] = ""
+            fields["browser_language"] = config.DEFAULT_BROWSER_LANGUAGE
     runtime_changed = bool(fields.keys() & _RUNTIME_FIELDS)
     if runtime_changed or payload.fingerprint:
         _check_merged_window(row, fields, payload.fingerprint)

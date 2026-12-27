@@ -6,7 +6,7 @@
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "moltskin_ui_lang";
+  const STORAGE_KEY = "duobox_ui_lang_v2";
   const SUPPORTED = [
     { code: "zh-CN", label: "简体中文", short: "简中" },
     { code: "zh-TW", label: "繁體中文", short: "繁中" },

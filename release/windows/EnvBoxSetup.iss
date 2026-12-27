@@ -16,24 +16,24 @@
 
 [Setup]
 AppId={{568F81C7-52E8-4AED-BA50-68270A68CA02}
-AppName=EnvBox
+AppName=多开盒 DuoBox
 AppVersion={#AppVersion}
-AppVerName=EnvBox {#AppVersion}
-AppPublisher=EnvBox
+AppVerName=多开盒 DuoBox {#AppVersion}
+AppPublisher=多开盒 DuoBox
 DefaultDirName={localappdata}\EnvBoxMoltskin
-DefaultGroupName=EnvBox
+DefaultGroupName=多开盒 DuoBox
 AllowNoIcons=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-SetupIconFile=envbox.ico
-UninstallDisplayIcon={app}\EnvBox.exe
+SetupIconFile=duobox.ico
+UninstallDisplayIcon={app}\DuoBox.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 OutputDir={#OutputDir}
-OutputBaseFilename=EnvBox-{#AppVersion}-Setup-x64
+OutputBaseFilename=DuoBox-{#AppVersion}-Setup-x64
 ChangesEnvironment=no
 ; We stop our own processes ourselves in PrepareToInstall (path-matched);
 ; Restart Manager would otherwise pop the "unable to close applications" dialog
@@ -44,6 +44,11 @@ RestartApplications=no
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[InstallDelete]
+Type: files; Name: "{app}\EnvBox.exe"
+Type: files; Name: "{autodesktop}\EnvBox.lnk"
+Type: files; Name: "{group}\EnvBox.lnk"
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
@@ -51,15 +56,15 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\EnvBox"; Filename: "{app}\EnvBox.exe"; IconFilename: "{app}\envbox.ico"
-Name: "{group}\Uninstall EnvBox"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\EnvBox"; Filename: "{app}\EnvBox.exe"; IconFilename: "{app}\envbox.ico"; Tasks: desktopicon
+Name: "{group}\多开盒 DuoBox"; Filename: "{app}\DuoBox.exe"; IconFilename: "{app}\duobox.ico"
+Name: "{group}\Uninstall 多开盒 DuoBox"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\多开盒 DuoBox"; Filename: "{app}\DuoBox.exe"; IconFilename: "{app}\duobox.ico"; Tasks: desktopicon
 
 
 [Run]
 ; Pre-grant Chromium AppContainer read/execute ACL during installation so first launch is instant
 Filename: "{sys}\icacls.exe"; Parameters: """{app}\Browser"" /grant *S-1-15-2-1:(OI)(CI)RX /T /Q"; Flags: runhidden waituntilterminated
-Filename: "{app}\EnvBox.exe"; Description: "{cm:LaunchProgram,EnvBox}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\DuoBox.exe"; Description: "{cm:LaunchProgram,多开盒 DuoBox}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 { Stop EnvBox processes that hold install files: EnvBox.exe launcher, the
@@ -75,7 +80,7 @@ begin
   Script :=
     'param([string]$App)' + #13#10 +
     '$roots = @($App, (Join-Path $env:LOCALAPPDATA ''Moltskin''))' + #13#10 +
-    '$names = @(''EnvBox.exe'',''pythonw.exe'',''python.exe'',''chrome.exe'',''sing-box.exe'')' + #13#10 +
+    '$names = @(''DuoBox.exe'',''EnvBox.exe'',''pythonw.exe'',''python.exe'',''chrome.exe'',''sing-box.exe'')' + #13#10 +
     'function Get-Targets {' + #13#10 +
     '  Get-CimInstance Win32_Process | Where-Object {' + #13#10 +
     '    $proc = $_' + #13#10 +

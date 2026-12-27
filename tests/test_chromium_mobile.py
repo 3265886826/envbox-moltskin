@@ -21,7 +21,7 @@ def test_mobile_preset_generation_android_and_ios():
     assert android["os_family"] == "android"
     assert android["chromium_platform"].startswith("android:")
     assert "Mobile Safari" in android["chromium_user_agent"]
-    assert android["browser_language"] == "en-US"
+    assert android["browser_language"] == "zh-CN"
     w, h = map(int, android["browser_window_size"].split("x"))
     assert h > w
 
@@ -29,7 +29,7 @@ def test_mobile_preset_generation_android_and_ios():
     assert ios["os_family"] == "ios"
     assert ios["chromium_platform"].startswith("ios:")
     assert "iPhone" in ios["chromium_user_agent"]
-    assert ios["browser_language"] == "ja-JP"
+    assert ios["browser_language"] == "zh-CN"
     iw, ih = map(int, ios["browser_window_size"].split("x"))
     assert ih > iw
 

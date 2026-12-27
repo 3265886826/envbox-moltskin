@@ -611,7 +611,7 @@ def _tool_assign_profile_proxy(args: dict[str, Any]) -> dict[str, Any]:
             conn.execute(
                 "UPDATE profiles SET proxy_id=NULL, "
                 "browser_timezone=CASE WHEN COALESCE(locale_auto, 1)=1 THEN '' ELSE browser_timezone END, "
-                "browser_language=CASE WHEN COALESCE(locale_auto, 1)=1 THEN '' ELSE browser_language END, "
+                "browser_language=CASE WHEN COALESCE(locale_auto, 1)=1 THEN 'zh-CN' ELSE browser_language END, "
                 "updated_at=? WHERE id=?",
                 (db.now(), pid),
             )
@@ -649,7 +649,7 @@ def _tool_assign_profile_proxy(args: dict[str, Any]) -> dict[str, Any]:
             ),
         )
         tz_val = probe.get("timezone") or ""
-        loc_val = geoip.locale_for_country(probe.get("country")) or ""
+        loc_val = "zh-CN"
         conn.execute(
             "UPDATE profiles SET proxy_id=?, "
             "browser_timezone=CASE WHEN COALESCE(locale_auto, 1)=1 OR browser_timezone='' THEN ? ELSE browser_timezone END, "

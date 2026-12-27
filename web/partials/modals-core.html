@@ -105,7 +105,7 @@
           <summary><strong>浏览器与系统</strong><span class="editor-summary" id="fBrowserSummary"></span><svg class="i"><use href="#i-chev"/></svg></summary>
           <div class="editor-fields">
             <div class="field"><label for="fEngine">浏览器内核</label>
-              <select class="select" id="fEngine"><option value="chromium">EnvBox Chromium</option></select>
+              <select class="select" id="fEngine"><option value="chromium">DuoBox Chromium</option></select>
               <div class="hint" id="fEngineHint" hidden></div>
             </div>
             <div class="field" data-engine="chromium"><label for="fChromiumVersion">启动内核版本</label><select class="select" id="fChromiumVersion" aria-describedby="fChromiumVersionHint"><option value="">跟随本机默认</option></select><span class="hint" id="fChromiumVersionHint"></span></div>
@@ -332,7 +332,7 @@
         <div class="hint" id="batchPreview" style="margin-top:4px"></div>
       </div>
       <div class="field"><label for="bEngine">浏览器内核</label>
-        <select class="select" id="bEngine"><option value="chromium">EnvBox Chromium</option></select>
+        <select class="select" id="bEngine"><option value="chromium">DuoBox Chromium</option></select>
         <div class="hint" id="bEngineHint" hidden></div>
       </div>
       <label class="editor-switch" data-engine="chromium"><span>为每个新窗口生成浏览器预设，保留手动选择</span><input type="checkbox" id="bAutoChromiumPreset" role="switch"></label>
@@ -1134,7 +1134,7 @@
 
       <section class="section">
         <h3>指纹自检</h3>
-        <p class="hint">在 EnvBox Chromium 无头模式中打开 CreepJS 并截图，运行前需要先关闭环境。</p>
+        <p class="hint">在 DuoBox Chromium 无头模式中打开 CreepJS 并截图，运行前需要先关闭环境。</p>
         <button class="btn primary small" id="selfTestBtn">运行自检</button>
         <div id="selfTestResult" class="selftest-result"></div>
       </section>
@@ -1717,7 +1717,7 @@
         <button type="button" class="live-tool-btn" id="liveFitBtn" title="将后台浏览器调整为 1280×840 标准宽屏"><svg class="i"><use href="#i-expand"/></svg><span>宽屏</span></button>
         <button type="button" class="live-tool-btn" id="livePasteBtn" title="向当前焦点输入框直接粘贴文本（支持中文、密码、验证码）"><svg class="i"><use href="#i-copy"/></svg><span>粘贴</span></button>
         <span class="live-tool-sep" aria-hidden="true"></span>
-        <button type="button" class="live-tool-btn" id="liveMinHostBtn" title="收起外部桌面窗口，仅在 EnvBox 内操控"><svg class="i"><use href="#i-panel-right"/></svg><span>收起桌面窗</span></button>
+        <button type="button" class="live-tool-btn" id="liveMinHostBtn" title="收起外部桌面窗口，仅在 DuoBox 内操控"><svg class="i"><use href="#i-panel-right"/></svg><span>收起桌面窗</span></button>
         <button type="button" class="live-tool-btn" id="liveRestoreHostBtn" hidden title="恢复显示外部桌面窗口"><svg class="i"><use href="#i-window"/></svg><span>显示桌面窗</span></button>
       </div>
     </div>
@@ -1727,7 +1727,7 @@
       <div class="live-ai-dock" id="liveStageAiPill" hidden aria-live="polite">
         <span class="live-ai-spinner" aria-hidden="true"></span>
         <div class="live-ai-dock-copy">
-          <div class="live-ai-dock-title" id="liveStageAiTitle" data-no-i18n>EnvBox Agent</div>
+          <div class="live-ai-dock-title" id="liveStageAiTitle" data-no-i18n>DuoBox Agent</div>
           <div class="live-ai-dock-sub" id="liveStageAiText" data-no-i18n>Agent Active</div>
         </div>
         <div class="live-ai-dock-actions">
@@ -2148,7 +2148,7 @@
               <input type="checkbox" id="localDirPartLoginData" value="login_data">
               <span class="choose-multi-text">
                 <strong>浏览器保存的密码（Login Data）</strong>
-                <small id="localDirMetaLoginData">AdsPower / Chrome 与 EnvBox 通常使用独立钥匙串，跨浏览器难以直接解密；推荐导出密码 CSV 到密码保险箱</small>
+                <small id="localDirMetaLoginData">AdsPower / Chrome 与 DuoBox 通常使用独立钥匙串，跨浏览器难以直接解密；推荐导出密码 CSV 到密码保险箱</small>
               </span>
             </label>
             <label class="choose-multi-item">

@@ -32,7 +32,7 @@
               <div class="upd-bar">
                 <div class="upd-meta">
                   <div class="upd-ver-row">
-                    <span class="upd-brand">EnvBox Desktop</span>
+                    <span class="upd-brand">多开盒 DuoBox</span>
                     <span class="upd-ver-pill mono" id="updCurVer" data-no-i18n>__MOLTSKIN_VERSION__</span>
                     <span class="upd-status-tag" id="updStatusTag" hidden></span>
                   </div>
@@ -282,14 +282,14 @@
                 <div class="field">
                   <label for="pdLangMode">浏览器语言策略</label>
                   <select class="select" id="pdLangMode">
-                    <option value="auto_ip">按代理 / 出口 IP 自动匹配语言（推荐）</option>
+                    <option value="auto_ip">简体中文，时区按出口 IP 对齐</option>
                     <option value="fixed">固定使用下方指定语言</option>
                     <option value="system">跟随宿主机浏览器默认</option>
                   </select>
                 </div>
                 <div class="field">
                   <label for="pdBrowserLanguage">默认浏览器语言（固定模式生效）</label>
-                  <select class="select" id="pdBrowserLanguage"><option value="">自动按 IP 匹配</option></select>
+                  <select class="select" id="pdBrowserLanguage"><option value="zh-CN">简体中文（默认）</option></select>
                 </div>
                 <div class="field">
                   <label for="pdBrowserTimezone">默认时区（留空自动按 IP）</label>
@@ -302,7 +302,7 @@
                     <option value="custom">自定义启动网址</option>
                     <option value="restore">恢复上次关闭前标签页</option>
                     <option value="blank">空白页</option>
-                    <option value="dashboard">EnvBox 控制台</option>
+                    <option value="dashboard">多开盒 DuoBox 控制台</option>
                   </select>
                 </div>
               </div>
@@ -1081,7 +1081,7 @@
                 <div class="st-row" style="padding-top:0">
                   <div class="st-row-info">
                     <span class="st-row-label">启用经典 54345 免改脚本兼容端口（默认关闭）</span>
-                    <span class="st-row-desc">仅绑定本机 127.0.0.1 且拦截跨站网页 Origin / Sec-Fetch-Site；开启后，写死 <code>http://127.0.0.1:54345/browser/open</code> 的比特浏览器脚本无需改动即可直接拉起 EnvBox 窗口</span>
+                    <span class="st-row-desc">仅绑定本机 127.0.0.1 且拦截跨站网页 Origin / Sec-Fetch-Site；开启后，写死 <code>http://127.0.0.1:54345/browser/open</code> 的比特浏览器脚本无需改动即可直接拉起 DuoBox 窗口</span>
                   </div>
                   <select class="st-sr-select" id="bbCompatEnabled" tabindex="-1"><option value="false">关闭</option><option value="true">开启</option></select>
                   <button type="button" class="st-switch" id="bbCompatEnabledSwitch" role="switch" aria-checked="false" data-bind-select="bbCompatEnabled" aria-label="启用经典 54345 兼容端口"></button>
@@ -1169,7 +1169,7 @@
               </div>
             </div>
           </div>
-          <div class="panel"><div class="panel-head">开源许可</div><div class="panel-body" style="color:var(--muted);line-height:1.7"><p style="margin:0">EnvBox 基于 Moltskin 开源项目（MIT License，Copyright (c) 2026 Orlando Liu and Moltskin contributors）二次开发，完整许可证见安装目录 LICENSE / NOTICE。</p></div></div>
+          <div class="panel"><div class="panel-head">开源许可</div><div class="panel-body" style="color:var(--muted);line-height:1.7"><p style="margin:0">多开盒 DuoBox 基于 Moltskin 开源项目（MIT License，Copyright (c) 2026 Orlando Liu and Moltskin contributors）二次开发，完整许可证见安装目录 LICENSE / NOTICE。</p></div></div>
         </div>
       </div>
     </section>

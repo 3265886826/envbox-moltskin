@@ -10,7 +10,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ..core import db, geoip, launcher, proxy_checker, proxy_parser, security, social_accounts, subscription_proxy
+from ..core import config, db, geoip, launcher, proxy_checker, proxy_parser, security, social_accounts, subscription_proxy
 from ..core.profile_helpers import get_profile_row, serialize_profile
 from ..core.proxy_settings import chromium_proxy_server, normalize_host
 from ..core.schemas import ProxyCreate, ProxyUpdate
@@ -1039,8 +1039,8 @@ def align_profile_proxy(profile_id: str):
             "message": result.get("error") or "代理不可用",
         })
     timezone_val = result.get("timezone") or geoip.timezone_for_country(result.get("country"))
-    language = geoip.locale_for_country(result.get("country"), result.get("locale"))
-    if not timezone_val or not language:
+    language = config.DEFAULT_BROWSER_LANGUAGE
+    if not timezone_val:
         raise HTTPException(422, detail={
             "code": "GEOIP_UNAVAILABLE",
             "message": "代理出口地区缺少可用的时区或语言",

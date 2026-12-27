@@ -81,7 +81,7 @@ const AGENT_CTRL_META = {
   moltskin: {
     label: "内置中控",
     color: "#4f46e5",
-    svg: `<img class="ag-ctrl-icon" src="/logo-browser.png" alt="EnvBox">`,
+    svg: `<img class="ag-ctrl-icon" src="/logo-browser.png" alt="DuoBox">`,
   },
   cli: {
     label: "CLI",
@@ -1087,10 +1087,16 @@ function renderSyncStatus(st) {
     ? `实时主从同步：运行中（主控 1 + 被控 ${(st.follower_profile_ids || []).length}）`
     : "实时主从同步：未开启";
   const parts = [`已同步 ${st.replicated_events || 0} 次`];
-  /* win32_hook_ok / win32_error 为后端新增字段，旧后端不返回时不显示、不报错 */
-  if (st.win32_hook_ok === true) parts.push("钩子状态：正常");
-  else if (st.win32_hook_ok === false) parts.push(`钩子状态：异常${st.win32_error ? "（" + st.win32_error + "）" : ""}`);
+  if (st.win32_hook_ok === true) parts.push("钩子：正常");
+  else if (st.win32_hook_ok === false) parts.push(`钩子：异常${st.win32_error ? "（" + st.win32_error + "）" : ""}`);
   else if (st.win32_error) parts.push(`钩子错误：${st.win32_error}`);
+  const w = st.win32 || {};
+  const c = w.counters || {};
+  if (st.active) {
+    parts.push(`捕获${(c.captured_mouse || 0) + (c.captured_key || 0)} 投递${c.posted || 0} 过滤${c.filtered || 0}${w.last_drop_reason ? "(" + w.last_drop_reason + ")" : ""} 页面CDP${c.page_via_cdp || 0}`);
+    parts.push(`主控HWND${w.master_hwnd_found ? "✓" : "✗"} 被控HWND${w.follower_hwnds_found || 0}/${w.follower_hwnds_total || 0} 钩子重装${w.hook_reinstalls || 0}`);
+  }
+  if (st.last_error) parts.push(st.last_error);
   parts.push("建议先统一大小再启动同步");
   $("syncStateSub").textContent = parts.join(" · ");
 }

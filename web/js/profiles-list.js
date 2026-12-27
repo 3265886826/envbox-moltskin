@@ -324,7 +324,7 @@ function statusHtml(p) {
 }
 
 function engineName() {
-  return "EnvBox Chromium";
+  return "DuoBox Chromium";
 }
 
 function fontsLabel(p) {
@@ -501,7 +501,7 @@ function openBtn(p) {
   const running = p.status === "running";
   const busy = state.busy.has(p.id);
   const liveBtn = running && !busy
-    ? `<button type="button" class="live-btn" data-action="live-view" data-id="${p.id}" title="在 EnvBox 内嵌视口实时查看并操控（可点击、输入、扫码）"><svg class="i" aria-hidden="true"><use href="#i-window"/></svg>内嵌操控</button>`
+    ? `<button type="button" class="live-btn" data-action="live-view" data-id="${p.id}" title="在 DuoBox 内嵌视口实时查看并操控（可点击、输入、扫码）"><svg class="i" aria-hidden="true"><use href="#i-window"/></svg>内嵌操控</button>`
     : "";
   return `${liveBtn}<button class="open-btn ${running ? "stop" : ""}" data-action="${running ? "stop" : "start"}" data-id="${p.id}" ${busy ? 'disabled aria-label="正在处理"' : ""}>
     ${busy ? '<span class="spinner"></span>' : (running ? "关闭" : "打开")}
@@ -606,7 +606,7 @@ function renderList() {
     } else {
       $("windowEmptyTitle").textContent = filteredOut ? "没有匹配的环境" : "还没有浏览器环境";
       $("windowEmptyHint").textContent = filteredOut
-        ? "试试其他关键词，或清除当前筛选条件。" : "为第一个 EnvBox Chromium 环境命名，或一键生成自洽指纹画像。";
+        ? "试试其他关键词，或清除当前筛选条件。" : "为第一个 DuoBox Chromium 环境命名，或一键生成自洽指纹画像。";
     }
     $("windowEmptyCreate").hidden = filteredOut;
     $("windowEmptyImport").hidden = filteredOut;

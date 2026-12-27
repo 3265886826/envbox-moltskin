@@ -497,6 +497,15 @@ _MASTER_CAPTURE_JS = """
       }, 180);
     }, true);
 
+    let moveTimer = 0;
+    document.addEventListener('mousemove', (e) => {
+      if (!e.isTrusted) return;
+      const now = Date.now();
+      if (now - moveTimer < 90) return;
+      moveTimer = now;
+      push({ type: 'move', rx: e.clientX / Math.max(1, window.innerWidth),
+             ry: e.clientY / Math.max(1, window.innerHeight) });
+    }, true);
     document.addEventListener('keydown', (e) => {
       if (!e.isTrusted) return;
       if (['Enter', 'Escape', 'Tab'].includes(e.key)) {
@@ -505,7 +514,7 @@ _MASTER_CAPTURE_JS = """
     }, true);
   }
   const drained = globalThis.__moltskinSyncQueue.splice(0, 20);
-  return { url: location.href, events: drained };
+  return { url: location.href, events: drained, inner_w: window.innerWidth, inner_h: window.innerHeight, dpr: window.devicePixelRatio || 1 };
 })()
 """
 
@@ -655,6 +664,8 @@ class SynchronizerManager:
                 "replicated_events": self._replicated_count + win32_sync.engine.replicated,
                 # Back-compat boolean; full diagnostics in "win32".
                 "win32_sync": win32_sync.engine.active,
+                "win32_hook_ok": bool(win32_sync.engine.hook_ok) if self._active else None,
+                "win32_error": win32_sync.engine.error,
                 "win32": win32_sync.engine.status(),
                 "hotkeys": win32_sync.hotkeys.status(),
                 "hotkey_error": self._hotkey_error,
@@ -821,6 +832,15 @@ class SynchronizerManager:
                 humanize_input=True,
                 speed=1.6,
             )
+        elif kind == "move":
+            with cdp.CDPBrowserSession(follower_dir, timeout=4.0) as s:
+                sid, _ = s.attach_page()
+                vp = s.eval_isolated(sid, "({w: window.innerWidth || 1280, h: window.innerHeight || 800})") or {"w": 1280, "h": 800}
+                s.call("Input.dispatchMouseEvent", {
+                    "type": "mouseMoved",
+                    "x": float(ev.get("rx", 0.5)) * float(vp["w"]),
+                    "y": float(ev.get("ry", 0.5)) * float(vp["h"]),
+                }, session_id=sid)
         elif kind == "wheel":
             cdp.scroll(follower_dir, delta_y=float(ev.get("delta_y") or 0),
                        humanize_input=True, speed=1.6)
@@ -867,6 +887,18 @@ class SynchronizerManager:
             batch: list[dict[str, Any]] = []
             cur_url = str(polled.get("url") or "")
             win32_active = win32_sync.engine.active
+            # Page-top offset (tabs+toolbar+bookmarks height) so Win32
+            # replay skips page content that CDP syncs below. Estimated
+            # from master client height via engine status is unavailable
+            # here; use viewport vs typical chrome UI: manager sets it
+            # from polled inner_h and follower-agnostic 0 fallback.
+            try:
+                inner_h = float(polled.get("inner_h") or 0)
+                dpr = float(polled.get("dpr") or 1)
+                if inner_h > 0:
+                    win32_sync.engine.set_viewport_height(inner_h * dpr)
+            except Exception:  # noqa: BLE001
+                pass
             if sync_url and not win32_active and cur_url.startswith(("http://", "https://")) and "/workbench/" not in cur_url:
                 with self._lock:
                     prev_url = self._last_url
@@ -877,12 +909,13 @@ class SynchronizerManager:
 
             for ev in polled.get("events") or []:
                 t = ev.get("type")
-                if win32_active:
-                    # mouse/keyboard/wheel already replayed at OS level;
-                    # CDP only carries committed IME text into page inputs
-                    if t == "fill" and sync_kb:
-                        batch.append(ev)
-                elif t in ("click", "contextmenu") and sync_clicks:
+                # Page-content events always go through CDP (reliable in
+                # the renderer); Win32 replay skips the page area when
+                # page_top_offset is known, and handles Chrome UI/menus/
+                # keyboard. If offset is unknown (0), Win32 may also
+                # post page clicks -- CDP click uses selector/coords and
+                # a duplicate page click is the lesser evil vs no sync.
+                if t in ("click", "contextmenu", "move") and sync_clicks:
                     batch.append(ev)
                 elif t in ("scroll_to", "wheel") and sync_scroll:
                     batch.append(ev)

@@ -67,7 +67,7 @@ EXCLUDED_DIRS = {"obj", "gen", "__pycache__", "out", "dist", "data", ".git", "te
 CONTROL_DIRS = ("moltskin", "platforms", "chromium", "web", "skills")
 CONTROL_FILES = ("run.py", "requirements.txt", "LICENSE", "README.md", "NOTICE", "TRADEMARK.md")
 
-BUNDLE_NAME = "EnvBox-{version}-Windows-x64"
+BUNDLE_NAME = "DuoBox-{version}-Windows-x64"
 
 # Windows is case-insensitive: a runtime directory named "Chromium" would merge
 # with the Python package "chromium/" and break imports. The release bundle
@@ -156,7 +156,7 @@ def setup_bat() -> str:
         ")",
         '".venv\\Scripts\\python.exe" -m pip install --disable-pip-version-check -r requirements.txt',
         'if errorlevel 1 (echo Dependency installation failed. & pause & exit /b 1)',
-        "echo EnvBox is ready. Double-click \"Start EnvBox.bat\".",
+        "echo DuoBox is ready. Double-click \"Start DuoBox.bat\".",
         "pause",
         "",
     ])
@@ -188,8 +188,8 @@ def start_vbs() -> str:
         'Set fso = CreateObject("Scripting.FileSystemObject")',
         "folder = fso.GetParentFolderName(WScript.ScriptFullName)",
         "shell.CurrentDirectory = folder",
-        'If fso.FileExists(folder & "\\EnvBox.exe") Then',
-        '  shell.Run """" & folder & "\\EnvBox.exe""", 0, False',
+        'If fso.FileExists(folder & "\\DuoBox.exe") Then',
+        '  shell.Run """" & folder & "\\DuoBox.exe""", 0, False',
         "Else",
         '  shell.Run """" & folder & "\\python\\pythonw.exe"" ""chromium\\open_panel.py"" --show-errors", 0, False',
         "End If",
@@ -200,8 +200,8 @@ def start_vbs() -> str:
 def write_launchers(destination: Path) -> None:
     destination = Path(destination)
     (destination / "Setup.bat").write_text(setup_bat(), encoding="ascii", newline="\r\n")
-    (destination / "Start EnvBox.bat").write_text(start_bat(), encoding="ascii", newline="\r\n")
-    (destination / "Start EnvBox.vbs").write_text(start_vbs(), encoding="ascii", newline="\r\n")
+    (destination / "Start DuoBox.bat").write_text(start_bat(), encoding="ascii", newline="\r\n")
+    (destination / "Start DuoBox.vbs").write_text(start_vbs(), encoding="ascii", newline="\r\n")
 
 
 def _copy_runtime(runtime_dir: Path, destination: Path) -> int:
@@ -279,10 +279,10 @@ def build_bundle(
     if python_dir is not None:
         _copy_python(Path(python_dir), destination / "python")
     if launcher is not None:
-        shutil.copy2(Path(launcher), destination / "EnvBox.exe")
-    icon = root / "release" / "windows" / "envbox.ico"
+        shutil.copy2(Path(launcher), destination / "DuoBox.exe")
+    icon = root / "release" / "windows" / "duobox.ico"
     if icon.is_file():
-        shutil.copy2(icon, destination / "envbox.ico")
+        shutil.copy2(icon, destination / "duobox.ico")
     (destination / "VERSION").write_text(f"{version}\n", encoding="ascii", newline="\r\n")
     write_launchers(destination)
     size = sum(path.stat().st_size for path in destination.rglob("*") if path.is_file())
@@ -301,10 +301,10 @@ def verify_bundle(destination: Path, *, launcher: bool = False) -> list[str]:
         "skills/moltskin-browser/SKILL.md",
         "VERSION",
         "Setup.bat",
-        "Start EnvBox.bat",
+        "Start DuoBox.bat",
     ]
     if launcher:
-        expected.extend(["EnvBox.exe", "python/pythonw.exe"])
+        expected.extend(["DuoBox.exe", "python/pythonw.exe"])
     missing = [name for name in expected if not (destination / name).is_file()]
     if not list((destination / RUNTIME_DIR).glob("*.manifest")):
         missing.append(f"{RUNTIME_DIR}/*.manifest")

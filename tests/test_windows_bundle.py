@@ -117,7 +117,7 @@ def test_build_bundle_embeds_python_and_launcher(tmp_path):
     (python_dir / "Lib" / "test" / "huge.py").write_bytes(b"x")
     (python_dir / "Lib" / "site-packages" / "__pycache__").mkdir()
     (python_dir / "Lib" / "site-packages" / "__pycache__" / "a.pyc").write_bytes(b"x")
-    launcher = tmp_path / "Moltskin.exe"
+    launcher = tmp_path / "DuoBox.exe"
     launcher.write_bytes(b"MZ")
 
     destination = tmp_path / "bundle"
@@ -127,7 +127,7 @@ def test_build_bundle_embeds_python_and_launcher(tmp_path):
     )
 
     assert report.launcher is True
-    assert (destination / "Moltskin.exe").is_file()
+    assert (destination / "DuoBox.exe").is_file()
     assert (destination / "python" / "pythonw.exe").is_file()
     assert not (destination / "python" / "Lib" / "test").exists()
     assert not (destination / "python" / "Lib" / "site-packages" / "__pycache__").exists()
@@ -152,14 +152,14 @@ def test_launchers_set_portable_environment(tmp_path):
     destination = tmp_path / "bundle"
     destination.mkdir()
     windows_bundle.write_launchers(destination)
-    start = (destination / "Start Moltskin.bat").read_text(encoding="ascii")
+    start = (destination / "Start DuoBox.bat").read_text(encoding="ascii")
     assert "MOLTSKIN_CHROMIUM_BINARY=%~dp0Browser\\chrome.exe" in start
     assert "MOLTSKIN_DATA_DIR=%~dp0data" in start
     assert "chromium\\open_panel.py" in start
     setup = (destination / "Setup.bat").read_text(encoding="ascii")
     assert "python -m venv .venv" in setup
     assert "-r requirements.txt" in setup
-    vbs = (destination / "Start Moltskin.vbs").read_text(encoding="ascii")
+    vbs = (destination / "Start DuoBox.vbs").read_text(encoding="ascii")
     assert "pythonw.exe" in vbs and ", 0, False" in vbs
 
 
@@ -181,7 +181,7 @@ def test_windows_release_assets_and_ico_copy(tmp_path):
 
     repo_root = Path(__file__).resolve().parent.parent
     win_dir = repo_root / "release" / "windows"
-    ico = win_dir / "moltskin.ico"
+    ico = win_dir / "duobox.ico"
     assert ico.is_file()
     reserved, ico_type, count = struct.unpack("<HHH", ico.read_bytes()[:6])
     assert (reserved, ico_type) == (0, 1)
@@ -189,27 +189,27 @@ def test_windows_release_assets_and_ico_copy(tmp_path):
 
     assert (win_dir / "launcher.rc").is_file()
     assert (win_dir / "launcher.manifest").is_file()
-    assert (win_dir / "MoltskinSetup.iss").is_file()
+    assert (win_dir / "EnvBoxSetup.iss").is_file()
     assert (win_dir / "build_release.ps1").is_file()
 
     launcher_src = (win_dir / "launcher.cpp").read_text(encoding="utf-8")
     assert ".moltskin-acl-ok" in launcher_src
     assert "CREATE_NO_WINDOW" in launcher_src
 
-    iss_src = (win_dir / "MoltskinSetup.iss").read_text(encoding="utf-8")
-    assert "Moltskin.exe" in iss_src and "moltskin.ico" in iss_src and "Software\\Classes\\moltskin" in iss_src
+    iss_src = (win_dir / "EnvBoxSetup.iss").read_text(encoding="utf-8")
+    assert "DuoBox.exe" in iss_src and "duobox.ico" in iss_src and "EnvBoxMoltskin" in iss_src  # install/data dir compat
 
-    # Verify build_bundle copies moltskin.ico when present under release/windows/
+    # Verify build_bundle copies duobox.ico when present under release/windows/
     runtime = _fake_runtime(tmp_path)
     fake_repo = tmp_path / "repo"
     fake_repo.mkdir()
     _fake_control(fake_repo)
     (fake_repo / "release" / "windows").mkdir(parents=True)
-    (fake_repo / "release" / "windows" / "moltskin.ico").write_bytes(ico.read_bytes())
+    (fake_repo / "release" / "windows" / "duobox.ico").write_bytes(ico.read_bytes())
 
     dest = tmp_path / "bundle_with_icon"
     windows_bundle.build_bundle(runtime, "158.0.8127.88", dest, root=fake_repo)
-    assert (dest / "moltskin.ico").is_file()
+    assert (dest / "duobox.ico").is_file()
 
 
 def test_build_windows_applies_new_patches_on_already_patched_tree():

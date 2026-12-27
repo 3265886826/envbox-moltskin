@@ -1,4 +1,4 @@
-// EnvBox.exe - Native Windows x64 launcher for the packaged control panel.
+// DuoBox.exe - Native Windows x64 launcher for the packaged control panel.
 //
 // Double-clicking this file starts the bundled portable Python, which serves
 // the local API and opens the Chromium app window for the control panel. It is
@@ -7,9 +7,9 @@
 // Build (from a Developer Command Prompt for VS 2022 x64):
 //   rc /nologo launcher.rc
 //   cl /nologo /O2 /EHsc /DUNICODE /D_UNICODE launcher.cpp launcher.res ^
-//      /Fe:EnvBox.exe /link /SUBSYSTEM:WINDOWS
+//      /Fe:DuoBox.exe /link /SUBSYSTEM:WINDOWS
 //
-// The resulting EnvBox.exe expects this portable layout next to itself:
+// The resulting DuoBox.exe expects this portable layout next to itself:
 //   Browser\chrome.exe
 //   python\pythonw.exe
 //   chromium\open_panel.py
@@ -39,7 +39,7 @@ void SetDefaultEnv(const wchar_t* name, const std::wstring& value) {
 }
 
 void Fail(const std::wstring& message) {
-  MessageBoxW(nullptr, message.c_str(), L"EnvBox", MB_OK | MB_ICONERROR);
+  MessageBoxW(nullptr, message.c_str(), L"多开盒 DuoBox", MB_OK | MB_ICONERROR);
 }
 
 void WriteAclSentinel(const std::wstring& sentinel) {
@@ -94,13 +94,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd_line, int) {
   wchar_t module_path[MAX_PATH * 4] = {};
   const DWORD length = GetModuleFileNameW(nullptr, module_path, ARRAYSIZE(module_path));
   if (length == 0 || length == ARRAYSIZE(module_path)) {
-    Fail(L"Cannot locate EnvBox.exe. Move the whole folder, not just the executable.");
+    Fail(L"Cannot locate DuoBox.exe. Move the whole folder, not just the executable.");
     return 1;
   }
 
   const std::wstring root = DirectoryOf(module_path);
   if (!SetCurrentDirectoryW(root.c_str())) {
-    Fail(L"Cannot enter the EnvBox folder.");
+    Fail(L"Cannot enter the DuoBox folder.");
     return 1;
   }
 
@@ -109,15 +109,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd_line, int) {
   const std::wstring script = root + L"\\chromium\\open_panel.py";
 
   if (!FileExists(chromium)) {
-    Fail(L"Browser\\chrome.exe is missing. Extract the complete EnvBox archive.");
+    Fail(L"Browser\\chrome.exe is missing. Extract the complete DuoBox archive.");
     return 1;
   }
   if (!FileExists(script)) {
-    Fail(L"chromium\\open_panel.py is missing. Extract the complete EnvBox archive.");
+    Fail(L"chromium\\open_panel.py is missing. Extract the complete DuoBox archive.");
     return 1;
   }
   if (!FileExists(pythonw)) {
-    Fail(L"python\\pythonw.exe is missing. Extract the complete EnvBox archive.");
+    Fail(L"python\\pythonw.exe is missing. Extract the complete DuoBox archive.");
     return 1;
   }
 
