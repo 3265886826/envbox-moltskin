@@ -5806,7 +5806,18 @@
     "同步设为新建窗口默认档位": "Also set as default tier for new windows",
     "同步应用到全部存量窗口": "Apply to All Existing Windows",
     "代理出口归属在线补查": "Online ASN enrichment for proxy exit IPs",
-    "默认关闭（仅使用代理隧道探测结果与本地离线 MMDB 识别机房/家宽）；开启后仅在缺少 ASN 时经该代理自身 HTTPS 通道补查，绝不本机直连": "Off by default (uses only in-band proxy probe data and local offline MMDB to classify datacenter vs. residential IPs); when enabled, queries missing ASN data over HTTPS strictly through that proxy itself, never via direct host IP"
+    "默认关闭（仅使用代理隧道探测结果与本地离线 MMDB 识别机房/家宽）；开启后仅在缺少 ASN 时经该代理自身 HTTPS 通道补查，绝不本机直连": "Off by default (uses only in-band proxy probe data and local offline MMDB to classify datacenter vs. residential IPs); when enabled, queries missing ASN data over HTTPS strictly through that proxy itself, never via direct host IP",
+    "订阅导入": "Subscription Import",
+    "支持 Clash / 通用订阅链接，节点自动进入下方代理列表": "Supports Clash / universal subscription links; nodes are added to the proxy list below",
+    "订阅名称": "Subscription name",
+    "例如 我的机场": "e.g. My provider",
+    "订阅链接": "Subscription link",
+    "粘贴订阅链接（https://…）": "Paste subscription link (https://…)",
+    "粘贴内容导入": "Import pasted content",
+    "拉取解析": "Fetch & parse",
+    "粘贴订阅内容（Clash YAML 或 base64 分享链接）": "Paste subscription content (Clash YAML or base64 share links)",
+    "导入粘贴内容": "Import pasted content",
+    "暂无订阅，导入后可在这里刷新或删除": "No subscriptions yet — import one to refresh or delete it here"
   },
   "tpl": [
     [

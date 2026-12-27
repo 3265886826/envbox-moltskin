@@ -5803,7 +5803,18 @@
     "同步设为新建窗口默认档位": "Définir aussi comme niveau par défaut pour les nouvelles fenêtres",
     "同步应用到全部存量窗口": "Appliquer à toutes les fenêtres existantes",
     "代理出口归属在线补查": "Recherche ASN en ligne complémentaire de l'IP de sortie du proxy",
-    "默认关闭（仅使用代理隧道探测结果与本地离线 MMDB 识别机房/家宽）；开启后仅在缺少 ASN 时经该代理自身 HTTPS 通道补查，绝不本机直连": "Désactivé par défaut (utilise uniquement la réponse du tunnel proxy et la base MMDB locale hors ligne pour identifier datacenter/résidentiel) ; une fois activé, interroge l'ASN manquant en HTTPS strictement via ce même proxy, jamais en direct depuis l'IP hôte"
+    "默认关闭（仅使用代理隧道探测结果与本地离线 MMDB 识别机房/家宽）；开启后仅在缺少 ASN 时经该代理自身 HTTPS 通道补查，绝不本机直连": "Désactivé par défaut (utilise uniquement la réponse du tunnel proxy et la base MMDB locale hors ligne pour identifier datacenter/résidentiel) ; une fois activé, interroge l'ASN manquant en HTTPS strictement via ce même proxy, jamais en direct depuis l'IP hôte",
+    "订阅导入": "Importer un abonnement",
+    "支持 Clash / 通用订阅链接，节点自动进入下方代理列表": "Prend en charge les liens Clash / universels ; les nœuds sont ajoutés à la liste de proxys ci-dessous",
+    "订阅名称": "Nom de l'abonnement",
+    "例如 我的机场": "ex. : Mon fournisseur",
+    "订阅链接": "Lien d'abonnement",
+    "粘贴订阅链接（https://…）": "Collez le lien d'abonnement (https://…)",
+    "粘贴内容导入": "Importer le contenu collé",
+    "拉取解析": "Récupérer et analyser",
+    "粘贴订阅内容（Clash YAML 或 base64 分享链接）": "Collez le contenu de l'abonnement (Clash YAML ou liens base64)",
+    "导入粘贴内容": "Importer le contenu collé",
+    "暂无订阅，导入后可在这里刷新或删除": "Aucun abonnement pour l'instant — importez-en un pour l'actualiser ou le supprimer ici"
   },
   "tpl": [
     [

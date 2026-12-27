@@ -205,6 +205,30 @@
             <button class="btn small primary" type="submit">保存并检测</button>
           </div>
         </form>
+        <div class="card subscription-card" id="subscriptionCard">
+          <div class="subscription-head">
+            <div>
+              <h3>订阅导入</h3>
+              <p>支持 Clash / 通用订阅链接，节点自动进入下方代理列表</p>
+            </div>
+          </div>
+          <div class="subscription-form">
+            <div class="field"><label for="subName">订阅名称</label><input class="input" id="subName" placeholder="例如 我的机场"></div>
+            <div class="field subscription-url-field"><label for="subUrl">订阅链接</label><input class="input mono" id="subUrl" dir="ltr" spellcheck="false" placeholder="粘贴订阅链接（https://…）"></div>
+            <div class="subscription-actions">
+              <button class="btn small" type="button" id="toggleSubContent">粘贴内容导入</button>
+              <button class="btn small primary" type="button" id="importSubscription">拉取解析</button>
+            </div>
+          </div>
+          <div class="subscription-content" id="subContentBox" hidden>
+            <textarea class="input" id="subContent" rows="4" dir="ltr" spellcheck="false" placeholder="粘贴订阅内容（Clash YAML 或 base64 分享链接）"></textarea>
+            <div class="subscription-actions">
+              <button class="btn small primary" type="button" id="importSubscriptionContent">导入粘贴内容</button>
+            </div>
+          </div>
+          <div class="subscription-list" id="subscriptionList"></div>
+          <p class="subscription-empty" id="subscriptionEmpty">暂无订阅，导入后可在这里刷新或删除</p>
+        </div>
         <div class="card proxy-inventory">
           <div class="proxy-toolbar">
             <label class="window-search">

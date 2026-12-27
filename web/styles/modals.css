@@ -458,6 +458,21 @@
   padding: 16px; margin-bottom: 14px; border: 1px solid var(--border); border-radius: 10px;
   background: var(--panel); box-shadow: 0 1px 2px rgb(15 23 42 / 3%); }
 .proxy-form .actions { grid-column: 1/-1; display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding-top: 4px; }
+.subscription-card { padding: 16px; margin-bottom: 14px; border-radius: 10px; }
+.subscription-head h3 { margin: 0; font-size: 15px; }
+.subscription-head p { margin: 4px 0 12px; color: var(--muted); font-size: 12.5px; }
+.subscription-form { display: grid; grid-template-columns: minmax(140px, 220px) minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+.subscription-actions { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
+.subscription-content { margin-top: 10px; display: grid; gap: 8px; }
+.subscription-content textarea { width: 100%; box-sizing: border-box; }
+.subscription-list { margin-top: 12px; display: grid; gap: 8px; }
+.subscription-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
+.subscription-row-main { flex: 1; min-width: 180px; display: grid; gap: 2px; }
+.subscription-row-main strong { font-size: 13px; }
+.subscription-row-meta { color: var(--muted); font-size: 12px; }
+.subscription-empty { margin: 12px 0 0; color: var(--muted); font-size: 12.5px; }
+@media (max-width: 760px) { .subscription-form { grid-template-columns: 1fr; } }
 .st { font-size: 10.5px; padding: 2px 7px; border-radius: var(--r-pill); background: #f0f0f0;
   color: var(--muted); font-weight: 500; }
 .st.ok { background: #e9f7ef; color: var(--ok); }

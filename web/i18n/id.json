@@ -5803,7 +5803,18 @@
     "同步设为新建窗口默认档位": "Jadikan juga tingkat default untuk jendela baru",
     "同步应用到全部存量窗口": "Terapkan ke Semua Jendela yang Ada",
     "代理出口归属在线补查": "Pencarian ASN daring tambahan untuk IP keluar proxy",
-    "默认关闭（仅使用代理隧道探测结果与本地离线 MMDB 识别机房/家宽）；开启后仅在缺少 ASN 时经该代理自身 HTTPS 通道补查，绝不本机直连": "Nonaktif secara default (hanya memakai hasil pemeriksaan terowongan proxy dan MMDB luring lokal untuk mengenali datacenter/residensial); saat diaktifkan, hanya memeriksa ASN yang kurang lewat HTTPS melalui proxy itu sendiri, tidak pernah langsung dari IP host"
+    "默认关闭（仅使用代理隧道探测结果与本地离线 MMDB 识别机房/家宽）；开启后仅在缺少 ASN 时经该代理自身 HTTPS 通道补查，绝不本机直连": "Nonaktif secara default (hanya memakai hasil pemeriksaan terowongan proxy dan MMDB luring lokal untuk mengenali datacenter/residensial); saat diaktifkan, hanya memeriksa ASN yang kurang lewat HTTPS melalui proxy itu sendiri, tidak pernah langsung dari IP host",
+    "订阅导入": "Impor langganan",
+    "支持 Clash / 通用订阅链接，节点自动进入下方代理列表": "Mendukung tautan Clash / universal; node ditambahkan ke daftar proxy di bawah",
+    "订阅名称": "Nama langganan",
+    "例如 我的机场": "mis. Penyedia saya",
+    "订阅链接": "Tautan langganan",
+    "粘贴订阅链接（https://…）": "Tempel tautan langganan (https://…)",
+    "粘贴内容导入": "Impor konten tempelan",
+    "拉取解析": "Ambil & urai",
+    "粘贴订阅内容（Clash YAML 或 base64 分享链接）": "Tempel konten langganan (Clash YAML atau tautan base64)",
+    "导入粘贴内容": "Impor konten tempelan",
+    "暂无订阅，导入后可在这里刷新或删除": "Belum ada langganan — impor untuk menyegarkan atau menghapus di sini"
   },
   "tpl": [
     [

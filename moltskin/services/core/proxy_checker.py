@@ -1058,6 +1058,90 @@ def check_system_proxy(*, channel: str = "ipinfo", timeout: float = 5.0) -> dict
     return result
 
 
+def check_subscription_node(
+    proxy: dict[str, Any], *, channel: str | None = None
+) -> dict[str, Any]:
+    """Real speed test for a subscription node: temporary sing-box SOCKS
+    inbound, timed generate_204 request, then exit-IP/geo probe through the
+    same tunnel. Latency is measured, never a placeholder 0ms."""
+    from . import subscription_proxy
+
+    failed: dict[str, Any] = {
+        "status": "failed",
+        "exit_ip": None,
+        "country": None,
+        "region": None,
+        "city": None,
+        "timezone": None,
+        "locale": None,
+        "latitude": None,
+        "longitude": None,
+        "latency_ms": None,
+        "via_system_proxy": False,
+        "system_proxy": None,
+        "error": None,
+    }
+    outbound = subscription_proxy.outbound_from_proxy(proxy)
+    if outbound is None:
+        failed["error"] = "订阅节点配置无法解密，请刷新订阅后重试"
+        return failed
+    try:
+        handle = subscription_proxy.start_singbox(
+            outbound, tag=f"check-{proxy.get('id') or 'node'}"
+        )
+    except subscription_proxy.SubscriptionProxyError as exc:
+        failed["error"] = str(exc)
+        return failed
+    latency_ms: int | None = None
+    parsed: dict[str, Any] | None = None
+    last_error: str | None = None
+    try:
+        timeout = httpx.Timeout(12.0, connect=8.0)
+        with httpx.Client(
+            proxy=handle.socks_url,
+            timeout=timeout,
+            trust_env=False,
+            follow_redirects=True,
+            headers={"Accept": "application/json", "User-Agent": "curl/8.7.1"},
+        ) as client:
+            started = time.perf_counter()
+            try:
+                resp = client.get("https://www.gstatic.com/generate_204")
+                if resp.status_code in (200, 204):
+                    latency_ms = max(1, int((time.perf_counter() - started) * 1000))
+                else:
+                    last_error = f"generate_204 返回 HTTP {resp.status_code}"
+            except Exception as exc:  # noqa: BLE001
+                last_error = str(exc)
+            for url in _probe_urls_for_channel(channel):
+                started = time.perf_counter()
+                try:
+                    resp = client.get(url)
+                    resp.raise_for_status()
+                    parsed = _parse_probe_response(resp)
+                    if latency_ms is None:
+                        latency_ms = max(1, int((time.perf_counter() - started) * 1000))
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_error = str(exc)
+        if parsed is None or latency_ms is None:
+            failed["latency_ms"] = latency_ms
+            failed["error"] = last_error or "订阅节点探测失败"
+            return failed
+        result = _enrich_with_local_geo(
+            parsed,
+            latency_ms,
+            allow_external_intel=(channel or "").strip().lower() != "ipify",
+            proxy_url=handle.socks_url,
+            require_proxy=True,
+        )
+        result["via_system_proxy"] = False
+        result["system_proxy"] = None
+        return result
+    finally:
+        handle.close()
+
+
 def check_and_save(
     proxy: dict[str, Any],
     *,
@@ -1065,14 +1149,17 @@ def check_and_save(
     exclude_profile_id: str | None = None,
     save_on_failure: bool = True,
 ) -> dict[str, Any]:
-    result = check_proxy(
-        proxy["protocol"],
-        proxy["host"],
-        proxy["port"],
-        proxy.get("username"),
-        proxy.get("password"),
-        channel=channel,
-    )
+    if proxy.get("node_json"):
+        result = check_subscription_node(proxy, channel=channel)
+    else:
+        result = check_proxy(
+            proxy["protocol"],
+            proxy["host"],
+            proxy["port"],
+            proxy.get("username"),
+            proxy.get("password"),
+            channel=channel,
+        )
     is_ok = result["status"] in ("ok", "slow")
     if is_ok and not result.get("timezone") and result.get("country"):
         result["timezone"] = geoip.timezone_for_country(result.get("country")) or None

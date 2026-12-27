@@ -10,7 +10,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ..core import db, geoip, launcher, proxy_checker, proxy_parser, security, social_accounts
+from ..core import db, geoip, launcher, proxy_checker, proxy_parser, security, social_accounts, subscription_proxy
 from ..core.profile_helpers import get_profile_row, serialize_profile
 from ..core.proxy_settings import chromium_proxy_server, normalize_host
 from ..core.schemas import ProxyCreate, ProxyUpdate
@@ -52,6 +52,18 @@ class ProfileProxyAssignRequest(BaseModel):
     auto_refresh: bool | None = None
     channel: Literal["ipinfo", "decodo", "ipapi", "ipify"] = "ipinfo"
     auto_check: bool = True
+
+
+class SubscriptionImportRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    url: str = Field(min_length=1, max_length=4096)
+    name: str | None = Field(default=None, max_length=80)
+
+
+class SubscriptionContentRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    text: str = Field(min_length=1, max_length=1048576)
+    name: str | None = Field(default=None, max_length=80)
 
 
 class ProxyRefreshUrlRequest(BaseModel):
@@ -116,6 +128,9 @@ def serialize_proxy(row: sqlite3.Row, *, include_refresh_url: bool = True) -> di
             else ""
         ),
         "auto_refresh": bool(row["auto_refresh"]) if "auto_refresh" in row_keys else False,
+        "source": row["source"] if "source" in row_keys else "manual",
+        "node_protocol": row["node_protocol"] if "node_protocol" in row_keys else None,
+        "subscription_name": row["subscription_name"] if "subscription_name" in row_keys else None,
         "status": row["status"],
         "last_checked_at": row["last_checked_at"],
         "created_at": row["created_at"],
@@ -189,7 +204,7 @@ def _upsert_custom_proxy(
         raise HTTPException(422, detail={"code": "INVALID_PROXY", "message": "HTTP/HTTPS 代理用户名不能包含冒号"})
 
     candidates = conn.execute(
-        "SELECT * FROM proxies WHERE protocol=? AND LOWER(host)=? AND port=?",
+        "SELECT * FROM proxies WHERE protocol=? AND LOWER(host)=? AND port=? AND node_json IS NULL",
         (clean_proto, clean_host.lower(), int(port)),
     ).fetchall()
     for row in candidates:
@@ -290,7 +305,7 @@ def bulk_create_proxies(payload: Any = Body(default=None)):
     with db.session() as conn:
         conn.execute("BEGIN IMMEDIATE")
         existing = set()
-        for row in conn.execute("SELECT protocol, host, port FROM proxies"):
+        for row in conn.execute("SELECT protocol, host, port FROM proxies WHERE node_json IS NULL"):
             try:
                 host = normalize_host(row["host"])
             except ValueError:
@@ -324,6 +339,150 @@ def bulk_create_proxies(payload: Any = Body(default=None)):
     return {"data": {"created": len(created), "items": created, "skipped": skipped}}
 
 
+def _subscription_name(raw_name: str | None, fallback: str) -> str:
+    name = (raw_name or "").strip()[:80] or fallback
+    if re.search(r"[\x00-\x1f\x7f]", name):
+        raise HTTPException(422, detail={"code": "INVALID_SUBSCRIPTION", "message": "订阅名称含无效字符"})
+    return name
+
+
+def _store_subscription(
+    name: str,
+    nodes: list,
+    *,
+    info: str = "",
+    url: str | None = None,
+) -> dict[str, Any]:
+    """Upsert the subscription row and sync its nodes (refresh keeps bound ids)."""
+    ts = db.now()
+    with db.session() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM subscriptions WHERE name=?", (name,)).fetchone()
+        if row is None:
+            sub_id = new_id("sub")
+            conn.execute(
+                "INSERT INTO subscriptions(id, name, url_enc, info, node_count, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 0, ?, ?)",
+                (sub_id, name, encrypt(url) or "" if url else "", info, ts, ts),
+            )
+        else:
+            sub_id = row["id"]
+            conn.execute(
+                "UPDATE subscriptions SET url_enc=?, info=?, updated_at=? WHERE id=?",
+                (
+                    encrypt(url) or "" if url else row["url_enc"],
+                    info or row["info"],
+                    ts,
+                    sub_id,
+                ),
+            )
+        counts = subscription_proxy.sync_subscription_nodes(
+            conn, name, nodes, now=ts, id_factory=lambda: new_id("px")
+        )
+        conn.execute(
+            "UPDATE subscriptions SET node_count=?, updated_at=? WHERE id=?",
+            (counts["total"], ts, sub_id),
+        )
+    db.log("proxy.subscription_import", sub_id, {"name": name, **counts})
+    return {"id": sub_id, "name": name, "info": info, **counts}
+
+
+@router.post("/api/v1/proxies/subscription", status_code=201)
+def import_subscription(payload: SubscriptionImportRequest):
+    try:
+        url = subscription_proxy.validate_subscription_url(payload.url)
+        nodes, info = subscription_proxy.fetch_subscription(url)
+    except subscription_proxy.SubscriptionProxyError as exc:
+        raise HTTPException(422, detail={"code": "SUBSCRIPTION_FAILED", "message": str(exc)}) from exc
+    from urllib.parse import urlsplit
+
+    fallback = urlsplit(url).hostname or "订阅"
+    name = _subscription_name(payload.name, fallback)
+    return {"data": _store_subscription(name, nodes, info=info, url=url)}
+
+
+@router.post("/api/v1/proxies/subscription/content", status_code=201)
+def import_subscription_content(payload: SubscriptionContentRequest):
+    try:
+        nodes = subscription_proxy.parse_subscription(payload.text)
+    except subscription_proxy.SubscriptionProxyError as exc:
+        raise HTTPException(422, detail={"code": "SUBSCRIPTION_FAILED", "message": str(exc)}) from exc
+    name = _subscription_name(payload.name, "粘贴订阅")
+    return {"data": _store_subscription(name, nodes)}
+
+
+@router.get("/api/v1/proxies/subscriptions")
+def list_subscriptions():
+    with db.session() as conn:
+        rows = conn.execute(
+            "SELECT s.*, (SELECT COUNT(*) FROM proxies px WHERE px.subscription_name = s.name) AS live_count "
+            "FROM subscriptions s ORDER BY s.created_at DESC"
+        ).fetchall()
+    return {"data": [
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "info": row["info"],
+            "node_count": row["live_count"],
+            "has_url": bool(row["url_enc"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    ]}
+
+
+@router.post("/api/v1/proxies/subscriptions/{subscription_id}/refresh")
+def refresh_subscription(subscription_id: str):
+    with db.session() as conn:
+        row = conn.execute("SELECT * FROM subscriptions WHERE id=?", (subscription_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, detail={"code": "SUBSCRIPTION_NOT_FOUND", "message": "订阅不存在"})
+    try:
+        url = decrypt(row["url_enc"]) if row["url_enc"] else ""
+    except ValueError:
+        url = ""
+    if not url:
+        raise HTTPException(422, detail={
+            "code": "SUBSCRIPTION_NO_URL",
+            "message": "该订阅是粘贴内容导入、没有保存链接，请重新粘贴内容导入刷新",
+        })
+    try:
+        nodes, info = subscription_proxy.fetch_subscription(url)
+    except subscription_proxy.SubscriptionProxyError as exc:
+        raise HTTPException(422, detail={"code": "SUBSCRIPTION_FAILED", "message": str(exc)}) from exc
+    return {"data": _store_subscription(row["name"], nodes, info=info, url=url)}
+
+
+@router.delete("/api/v1/proxies/subscriptions/{subscription_id}")
+def delete_subscription(subscription_id: str):
+    with db.session() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM subscriptions WHERE id=?", (subscription_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, detail={"code": "SUBSCRIPTION_NOT_FOUND", "message": "订阅不存在"})
+        bound = subscription_proxy._bound_proxy_ids(conn)
+        node_ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM proxies WHERE subscription_name=?", (row["name"],)
+        ).fetchall()]
+        deleted = kept = 0
+        for proxy_id in node_ids:
+            if proxy_id in bound:
+                conn.execute(
+                    "UPDATE proxies SET subscription_name=NULL, updated_at=? WHERE id=?",
+                    (db.now(), proxy_id),
+                )
+                kept += 1
+            else:
+                conn.execute("DELETE FROM proxies WHERE id=?", (proxy_id,))
+                deleted += 1
+        conn.execute("DELETE FROM subscriptions WHERE id=?", (subscription_id,))
+    db.log("proxy.subscription_delete", subscription_id,
+           {"name": row["name"], "deleted": deleted, "kept_bound": kept})
+    return {"data": {"id": subscription_id, "deleted": True,
+                     "nodes_deleted": deleted, "kept_bound": kept}}
+
+
 @router.patch("/api/v1/proxies/{proxy_id}")
 def update_proxy(proxy_id: str, payload: ProxyUpdate):
     fields = payload.model_dump(exclude_unset=True)
@@ -343,6 +502,13 @@ def update_proxy(proxy_id: str, payload: ProxyUpdate):
             row = conn.execute("SELECT * FROM proxies WHERE id=?", (proxy_id,)).fetchone()
             if row is None:
                 raise HTTPException(404, detail={"code": "PROXY_NOT_FOUND", "message": "代理不存在"})
+            if "node_json" in row.keys() and row["node_json"] and any(
+                k in fields for k in ("host", "port", "protocol", "username", "password", "refresh_url")
+            ):
+                raise HTTPException(422, detail={
+                    "code": "SUBSCRIPTION_NODE_READONLY",
+                    "message": "订阅节点不能手动改地址/协议，请刷新订阅更新节点",
+                })
             endpoint_changed = any(k in fields and fields[k] != row[k] for k in
                                    ("host", "port", "protocol", "username", "password"))
             if endpoint_changed:

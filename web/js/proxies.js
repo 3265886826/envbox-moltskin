@@ -209,9 +209,9 @@ function renderProxies() {
   const proto = $("proxyProtoFilter")?.value || "all";
   const status = $("proxyStatusFilter").value;
   const matched = list.filter(p =>
-    (proto === "all" || (p.protocol || "").toLowerCase() === proto) &&
+    (proto === "all" || (p.node_protocol || p.protocol || "").toLowerCase() === proto) &&
     (status === "all" || p.status === status) &&
-    (!query || [p.name, `${p.protocol}://${p.host}:${p.port}`, p.exit_ip].some(v => v?.toLowerCase().includes(query)))
+    (!query || [p.name, p.node_protocol, p.subscription_name, `${p.protocol}://${p.host}:${p.port}`, p.exit_ip].some(v => v?.toLowerCase().includes(query)))
   );
   $("proxyTotal").textContent = list.length;
   $("proxyAvailable").textContent = list.filter(p => p.status === "ok" || p.status === "slow").length;
@@ -227,7 +227,9 @@ function renderProxies() {
   $("checkAllProxies").hidden = !list.length;
   $("checkAllProxies").disabled = !list.length || $("checkAllProxies").getAttribute("aria-busy") === "true";
   $("proxyRows").innerHTML = matched.map(p => {
-    const endpoint = `${p.protocol}://${p.host}:${p.port}`;
+    const endpoint = p.node_protocol
+      ? `${p.node_protocol.toUpperCase()} · ${p.subscription_name || "订阅节点"}`
+      : `${p.protocol}://${p.host}:${p.port}`;
     const usedCnt = Number(p.used_by || 0);
     const conflictPlats = (() => {
       const counts = {};
@@ -244,7 +246,8 @@ function renderProxies() {
       : "";
     const countryTxt = p.country ? `${flagOf(p.country)} ${countryNameZh(p.country)}` : "";
     const flagChar = p.country ? flagOf(p.country) : "";
-    const protoBadge = (p.protocol || "HTTP").toUpperCase().slice(0, 4);
+    const protoBadge = ({ ss: "SS", hysteria2: "HY2", vless: "VL", vmess: "VM", trojan: "TR", anytls: "AT" }[p.node_protocol]
+      || (p.node_protocol || p.protocol || "HTTP").toUpperCase().slice(0, 4));
     const badgeHtml = `<span class="proxy-flag-badge${flagChar ? "" : " is-code"}" title="${esc(countryTxt || protoBadge)}">${flagChar || esc(protoBadge)}<span class="proxy-flag-dot ${esc(p.status || "unchecked")}"></span></span>`;
     return `<tr>
     <td class="proxy-id-cell"><div class="proxy-identity">${badgeHtml}<div class="proxy-lines"><strong title="${esc(p.name)}">${esc(p.name)}</strong>
@@ -258,7 +261,7 @@ function renderProxies() {
     <td class="proxy-time-cell mono" data-label="最近检测">${esc(fmtTime(p.last_checked_at))}</td>
     <td class="proxy-action-cell"><div class="action-cell">
       ${p.refresh_url ? `<button class="btn small" data-proxy-refresh="${p.id}" title="请求刷新 URL 切换新出口 IP 并复测">刷新IP</button>` : ""}
-      <button class="btn small" data-check="${p.id}">检测</button>
+      <button class="btn small" data-check="${p.id}">${p.node_protocol ? "测速" : "检测"}</button>
       <button class="icon-btn danger" data-proxy-del="${p.id}" aria-label="删除代理">${icon("trash")}</button>
     </div></td>
   </tr>`;
@@ -393,7 +396,107 @@ async function refreshProxies() {
   renderProxies();
   fillSelects();
   setNavBadge("navProxies", state.proxies.length);
+  await refreshSubscriptions();
 }
+
+/* ---------------- 订阅导入 ---------------- */
+function renderSubscriptions() {
+  const list = state.subscriptions || [];
+  const box = $("subscriptionList");
+  if (!box) return;
+  $("subscriptionEmpty").hidden = list.length > 0;
+  box.innerHTML = list.map(sub => `<div class="subscription-row">
+    <div class="subscription-row-main">
+      <strong>${esc(sub.name)}</strong>
+      <span class="subscription-row-meta">${esc(sub.node_count)} 个节点${sub.info ? " · " + esc(sub.info) : ""} · 更新于 ${esc(fmtTime(sub.updated_at))}${sub.has_url ? "" : " · 粘贴导入"}</span>
+    </div>
+    <button class="btn small" type="button" data-sub-refresh="${esc(sub.id)}" ${sub.has_url ? "" : "disabled"}>刷新</button>
+    <button class="btn small" type="button" data-sub-del="${esc(sub.id)}">删除</button>
+  </div>`).join("");
+}
+
+async function refreshSubscriptions() {
+  if (!$("subscriptionList")) return;
+  try {
+    state.subscriptions = await api("/proxies/subscriptions");
+  } catch (_) {
+    state.subscriptions = state.subscriptions || [];
+  }
+  renderSubscriptions();
+}
+
+async function importSubscriptionFrom(payload, path, btn, busyText) {
+  const oldText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = busyText;
+  try {
+    const r = await api(path, { method: "POST", body: JSON.stringify(payload) });
+    toast(`已导入 ${r.total} 个节点${r.info ? " · " + r.info : ""}${r.kept_bound ? `（${r.kept_bound} 个已绑定节点保留）` : ""}`);
+    await refreshProxies();
+    await refresh({ silent: true });
+    return true;
+  } catch (err) {
+    toast(err.message, true);
+    return false;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
+}
+
+$("toggleSubContent")?.addEventListener("click", () => {
+  const box = $("subContentBox");
+  box.hidden = !box.hidden;
+  if (!box.hidden) $("subContent").focus();
+});
+
+$("importSubscription")?.addEventListener("click", async (e) => {
+  const url = $("subUrl").value.trim();
+  if (!url) return toast("请先粘贴订阅链接", true);
+  const ok = await importSubscriptionFrom(
+    { url, name: $("subName").value.trim() || null },
+    "/proxies/subscription", e.currentTarget, "拉取中…");
+  if (ok) $("subUrl").value = "";
+});
+
+$("importSubscriptionContent")?.addEventListener("click", async (e) => {
+  const text = $("subContent").value.trim();
+  if (!text) return toast("请先粘贴订阅内容", true);
+  const ok = await importSubscriptionFrom(
+    { text, name: $("subName").value.trim() || null },
+    "/proxies/subscription/content", e.currentTarget, "导入中…");
+  if (ok) $("subContent").value = "";
+});
+
+$("subscriptionList")?.addEventListener("click", async (e) => {
+  const refreshBtn = e.target.closest("[data-sub-refresh]");
+  const delBtn = e.target.closest("[data-sub-del]");
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = "刷新中…";
+    try {
+      const r = await api(`/proxies/subscriptions/${encodeURIComponent(refreshBtn.dataset.subRefresh)}/refresh`, { method: "POST" });
+      toast(`订阅已刷新：${r.total} 个节点${r.info ? " · " + r.info : ""}`);
+    } catch (err) { toast(err.message, true); }
+    finally { await refreshProxies(); }
+    return;
+  }
+  if (delBtn) {
+    const sub = (state.subscriptions || []).find((x) => x.id === delBtn.dataset.subDel);
+    const ok = await askConfirm({
+      title: "删除订阅",
+      text: `删除订阅「<b>${esc(sub?.name || "")}</b>」及其未绑定节点？已绑定环境的节点会保留。`,
+      okText: "删除", danger: true,
+    });
+    if (!ok) return;
+    try {
+      const r = await api(`/proxies/subscriptions/${encodeURIComponent(delBtn.dataset.subDel)}`, { method: "DELETE" });
+      toast(`已删除订阅${r.kept_bound ? `，保留 ${r.kept_bound} 个已绑定节点` : ""}`);
+      await refreshProxies();
+      await refresh({ silent: true });
+    } catch (err) { toast(err.message, true); }
+  }
+});
 
 /* ---------------- 智能代理解析 / 本机直连 IP / 快捷改代理弹窗 ---------------- */
 function formatProbeSummary(res, isDirect = false) {
@@ -1134,7 +1237,9 @@ function openQuickProxyModal(profileId, seqLabel = "") {
   // Populate pool dropdown
   const poolOpts = [["", "直连模式（不使用代理）"], ...state.proxies.map((px) => [
     px.id,
-    `${px.name} · ${px.protocol.toUpperCase()}://${px.host}:${px.port}${px.exit_ip ? " (" + px.exit_ip + ")" : ""}`,
+    px.node_protocol
+      ? `${px.name} · ${px.node_protocol.toUpperCase()}${px.exit_ip ? " (" + px.exit_ip + ")" : ""}`
+      : `${px.name} · ${px.protocol.toUpperCase()}://${px.host}:${px.port}${px.exit_ip ? " (" + px.exit_ip + ")" : ""}`,
   ])];
   updateOptions($("qpPoolSelect"), poolOpts, p.proxy?.id || "");
 

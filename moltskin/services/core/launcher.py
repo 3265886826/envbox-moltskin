@@ -18,12 +18,14 @@ from typing import Any
 from moltskin._platforms import current as host_platform
 
 from . import bookmarks_warmup, cdp, chromium, config, cookies as cookie_store, db, extensions, geoip, observation, profile_defaults, proxy_settings, social_accounts, translator
+from . import subscription_proxy
 from .proxy_bridge import ProxyBridge, ProxyBridgeError
 from .proxy_settings import chromium_proxy_server
 from .secret_store import decrypt
 
 ACTIVE_STATES = ("starting", "running", "stopping")
 _active_bridges: dict[str, ProxyBridge] = {}
+_active_singbox: dict[str, subscription_proxy.SingBoxProcess] = {}
 _window_watch_lock = Lock()
 _window_watch_state: dict[str, dict[str, Any]] = {}
 _headless_sessions: set[str] = set()
@@ -36,11 +38,17 @@ def _close_bridge(session_id: str) -> None:
     bridge = _active_bridges.pop(session_id, None)
     if bridge is not None:
         bridge.close()
+    singbox = _active_singbox.pop(session_id, None)
+    if singbox is not None:
+        singbox.close()
 
 
 def _proxy_hash(proxy) -> str:
     # Hash the stored ciphertext, never persist a second copy of a secret.
     fields = [proxy[k] for k in ("id", "protocol", "host", "port", "username", "password")]
+    keys = proxy.keys() if hasattr(proxy, "keys") else ()
+    if "node_json" in keys and proxy["node_json"]:
+        fields.append(proxy["node_json"])
     relay_port = proxy_settings.socks5_preproxy_port(proxy["protocol"], proxy["host"])
     if relay_port is not None:
         fields.append(relay_port)
@@ -810,24 +818,48 @@ def _launch_impl(
     relay_mode = proxy_settings.normalize_relay_mode(launch_settings.get("proxy_relay_mode"), default="auto")
 
     bridge = None
+    singbox = None
     try:
-        preproxy_port = proxy_settings.socks5_preproxy_port(proxy["protocol"], proxy["host"]) if proxy else None
-        needs_auth_bridge = bool(proxy and (proxy.get("username") or proxy.get("password")))
+        effective_proxy = proxy
+        if proxy and proxy.get("node_json"):
+            # Subscription node: local sing-box SOCKS inbound first, then the
+            # browser talks plain no-auth socks5 to 127.0.0.1:<allocated>.
+            outbound = subscription_proxy.outbound_from_proxy(proxy)
+            if outbound is None:
+                raise LaunchError(
+                    "PROXY_FAILED", "订阅节点配置无法解密，请刷新订阅后重试", 422
+                )
+            singbox = subscription_proxy.start_singbox(outbound, tag=session_id)
+            _active_singbox[session_id] = singbox
+            effective_proxy = {
+                **proxy,
+                "protocol": "socks5",
+                "host": "127.0.0.1",
+                "port": singbox.port,
+                "username": None,
+                "password": None,
+            }
+        preproxy_port = proxy_settings.socks5_preproxy_port(effective_proxy["protocol"], effective_proxy["host"]) if effective_proxy else None
+        needs_auth_bridge = bool(effective_proxy and (effective_proxy.get("username") or effective_proxy.get("password")))
         needs_relay_bridge = bool(
-            proxy
+            effective_proxy
             and relay_mode != "off"
-            and not proxy_settings.is_local_or_non_global_host(str(proxy.get("host") or ""))
+            and not proxy_settings.is_local_or_non_global_host(str(effective_proxy.get("host") or ""))
             and (relay_mode == "always" or proxy_settings.system_proxy_url())
         )
-        if proxy and (needs_auth_bridge or needs_relay_bridge or preproxy_port is not None):
-            bridge = ProxyBridge(proxy, relay_mode=relay_mode).start()
+        if effective_proxy and (needs_auth_bridge or needs_relay_bridge or preproxy_port is not None):
+            bridge = ProxyBridge(effective_proxy, relay_mode=relay_mode).start()
             _active_bridges[session_id] = bridge
             proxy_server = bridge.url
         else:
-            proxy_server = chromium_proxy_server(proxy) if proxy else None
+            proxy_server = chromium_proxy_server(effective_proxy) if effective_proxy else None
+    except LaunchError:
+        _close_bridge(session_id)
+        raise
     except (ValueError, OSError, ProxyBridgeError) as exc:
-        if bridge is not None:
-            _close_bridge(session_id)
+        _close_bridge(session_id)
+        if proxy and proxy.get("node_json"):
+            raise LaunchError("PROXY_FAILED", f"订阅节点代理启动失败：{exc}", 422) from exc
         raise LaunchError("INVALID_CHROMIUM_PROXY", f"无法建立本地代理桥：{exc}", 422) from exc
 
     effective_timezone = profile["browser_timezone"]
@@ -1143,6 +1175,7 @@ def _launch_impl(
                 not endpoint
                 or any(endpoint[k] != proxy[k] for k in ("host", "port", "protocol", "username"))
                 or endpoint["password"] != proxy.get("_raw_password")
+                or (endpoint["node_json"] if "node_json" in endpoint.keys() else None) != proxy.get("node_json")
                 or endpoint["status"] in ("failed", "mismatch")
             ):
                 _close_bridge(session_id)
@@ -1199,7 +1232,8 @@ def _launch_impl(
             "INSERT INTO session_runtime(session_id, owner_pid, lease_hash, bridge_port, proxy_hash) "
             "VALUES (?, ?, ?, ?, ?)",
             (session_id, os.getpid(), team_sync.session_lease_hash(session_id, pending.token),
-             bridge.port if bridge else 0, _proxy_hash(endpoint) if bridge else ""),
+             bridge.port if bridge else (singbox.port if singbox else 0),
+             _proxy_hash(endpoint) if (bridge or singbox) else ""),
         )
         conn.execute(
             "UPDATE profiles SET status='running', last_session_id=?, last_opened_at=?, "
@@ -1808,7 +1842,10 @@ def _resume_session(row) -> None:
         if port:
             message = "原代理桥无法恢复，已暂停自动推送。请关闭后重新打开窗口。"
             command = host_platform.process_command(row["pid"]) or ""
-            if not 1024 <= port <= 65535 or f"--proxy-server=http://127.0.0.1:{port}" not in command.split():
+            if not 1024 <= port <= 65535 or not (
+                f"--proxy-server=http://127.0.0.1:{port}" in command.split()
+                or f"--proxy-server=socks5://127.0.0.1:{port}" in command.split()
+            ):
                 raise LaunchError("PROXY_CHANGED", message)
             with db.session() as conn:
                 proxy = conn.execute(
@@ -1817,14 +1854,23 @@ def _resume_session(row) -> None:
                 ).fetchone()
             if not proxy or _proxy_hash(proxy) != row["proxy_hash"] or proxy["status"] in ("failed", "mismatch"):
                 raise LaunchError("PROXY_CHANGED", message)
-            upstream = dict(proxy)
-            upstream["password"] = decrypt(proxy["password"])
-            resume_relay_mode = proxy_settings.normalize_relay_mode(
-                db.get_setting("proxy_relay_mode", "auto"), default="auto"
-            )
-            bridge = ProxyBridge(upstream, bind_port=port, relay_mode=resume_relay_mode)
-            bridge.bind_browser(row["pid"])
-            _active_bridges[sid] = bridge.start()
+            proxy_keys = proxy.keys()
+            if "node_json" in proxy_keys and proxy["node_json"]:
+                outbound = subscription_proxy.outbound_from_proxy(dict(proxy))
+                if outbound is None:
+                    raise LaunchError("PROXY_CHANGED", message)
+                _active_singbox[sid] = subscription_proxy.start_singbox(
+                    outbound, tag=sid, bind_port=port
+                )
+            else:
+                upstream = dict(proxy)
+                upstream["password"] = decrypt(proxy["password"])
+                resume_relay_mode = proxy_settings.normalize_relay_mode(
+                    db.get_setting("proxy_relay_mode", "auto"), default="auto"
+                )
+                bridge = ProxyBridge(upstream, bind_port=port, relay_mode=resume_relay_mode)
+                bridge.bind_browser(row["pid"])
+                _active_bridges[sid] = bridge.start()
         with db.session() as conn:
             conn.execute("UPDATE session_runtime SET owner_pid=? WHERE session_id=?", (os.getpid(), sid))
         db.log("session.resumed", profile_id, {"session_id": sid, "bridge": bool(port), "lease": bool(row["lease_hash"])})

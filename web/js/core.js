@@ -227,7 +227,7 @@ function savePageSizePref(size) {
 const _initSortPref = loadSortPref();
 const state = {
   page: "windows",
-  profiles: [], proxies: [], groups: [], stats: null, tags: [], engine: null,
+  profiles: [], proxies: [], subscriptions: [], groups: [], stats: null, tags: [], engine: null,
   extensions: [], schedules: [],
   tab: "all", q: "", field: "all", op: "contains", groupId: "", moduleKey: "", tag: "",
   taskStatus: "all", taskDate: "all",

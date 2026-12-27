@@ -71,10 +71,24 @@ CREATE TABLE IF NOT EXISTS proxies (
   usage_label     TEXT,
   refresh_url     TEXT NOT NULL DEFAULT '',
   auto_refresh    INTEGER NOT NULL DEFAULT 0 CHECK (auto_refresh IN (0,1)),
+  source          TEXT NOT NULL DEFAULT 'manual',
+  node_json       TEXT,
+  node_protocol   TEXT,
+  subscription_name TEXT,
   status          TEXT NOT NULL DEFAULT 'unchecked',
   last_checked_at TEXT,
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL UNIQUE,
+  url_enc     TEXT NOT NULL DEFAULT '',
+  info        TEXT NOT NULL DEFAULT '',
+  node_count  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS profiles (
@@ -2250,9 +2264,26 @@ def _migrate(conn: sqlite3.Connection) -> None:
         ("usage_label", "TEXT"),
         ("refresh_url", "TEXT NOT NULL DEFAULT ''"),
         ("auto_refresh", "INTEGER NOT NULL DEFAULT 0 CHECK (auto_refresh IN (0,1))"),
+        ("source", "TEXT NOT NULL DEFAULT 'manual'"),
+        ("node_json", "TEXT"),
+        ("node_protocol", "TEXT"),
+        ("subscription_name", "TEXT"),
     ):
         if proxy_columns and name not in proxy_columns:
             conn.execute(f"ALTER TABLE proxies ADD COLUMN {name} {ddl}")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subscriptions (
+          id          TEXT PRIMARY KEY,
+          name        TEXT NOT NULL UNIQUE,
+          url_enc     TEXT NOT NULL DEFAULT '',
+          info        TEXT NOT NULL DEFAULT '',
+          node_count  INTEGER NOT NULL DEFAULT 0,
+          created_at  TEXT NOT NULL,
+          updated_at  TEXT NOT NULL
+        )
+        """
+    )
 
     ext_columns = {row["name"] for row in conn.execute("PRAGMA table_info(extensions)")}
     if ext_columns and "auto_mount" not in ext_columns:

@@ -230,8 +230,21 @@ Each group carries `profile_count`. Deleting a group moves its environments to
 | DELETE | `/proxies/{id}` | Delete and unbind |
 | POST | `/proxies/{id}/check` | Check exit IP / country / timezone / latency |
 | POST | `/proxies/check-batch` | `{"ids": [...]}` |
+| POST | `/proxies/subscription` | Import/refresh a subscription by URL (`{"url", "name?"}`) |
+| POST | `/proxies/subscription/content` | Import/refresh from pasted Clash YAML / base64 content |
+| GET | `/proxies/subscriptions` | List subscriptions (traffic info, node count; URLs never returned) |
+| POST | `/proxies/subscriptions/{id}/refresh` | Re-fetch a saved subscription URL |
+| DELETE | `/proxies/subscriptions/{id}` | Delete subscription; bound nodes are kept and unlinked |
 
 Each proxy includes `used_by`, the number of environments bound to it.
+Subscription nodes (Clash YAML or base64 share links: ss/vmess/vless/trojan/
+hysteria2/tuic/anytls/hysteria/socks/http) appear in the same list with
+`source: "subscription"`, the real `node_protocol` (e.g. `hysteria2`) and
+`subscription_name`; their endpoint fields are a `socks5://127.0.0.1:1`
+placeholder because a local sing-box SOCKS inbound is allocated per launch /
+speed test. Refreshing a subscription matches nodes by name + server + port,
+so environments keep their bound proxy id. Subscription URLs and node
+credentials are stored encrypted and never returned by the API.
 
 ### System proxy relay & optional `MOLTSKIN_SOCKS5_PREPROXY_PORT`
 

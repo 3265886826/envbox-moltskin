@@ -10,7 +10,7 @@ import time
 
 from moltskin._platforms import current as host_platform
 
-from . import cdp, chromium, config, db, extensions, geoip, proxy_settings
+from . import cdp, chromium, config, db, extensions, geoip, proxy_settings, subscription_proxy
 from .proxy_bridge import ProxyBridge
 from .proxy_settings import chromium_proxy_server
 from .secret_store import decrypt
@@ -32,6 +32,7 @@ def run(profile: dict, proxy: dict | None = None) -> dict:
     image_path = config.SELFTEST_DIR / name
 
     bridge: ProxyBridge | None = None
+    singbox = None
     proxy_server: str | None = None
     effective_timezone = profile.get("browser_timezone") or ""
     effective_language = profile.get("browser_language") or ""
@@ -42,6 +43,13 @@ def run(profile: dict, proxy: dict | None = None) -> dict:
     if proxy:
         resolved_proxy = dict(proxy)
         resolved_proxy["password"] = decrypt(resolved_proxy.get("password"))
+        if resolved_proxy.get("node_json"):
+            outbound = subscription_proxy.outbound_from_proxy(resolved_proxy)
+            if outbound is None:
+                raise ValueError("订阅节点配置无法解密，请刷新订阅后重试")
+            singbox = subscription_proxy.start_singbox(outbound, tag=f"selftest-{profile_id}")
+            resolved_proxy = {**resolved_proxy, "protocol": "socks5", "host": "127.0.0.1",
+                              "port": singbox.port, "username": None, "password": None}
         relay_mode = proxy_settings.normalize_relay_mode(
             db.get_setting("proxy_relay_mode", "auto"), default="auto"
         )
@@ -148,6 +156,8 @@ def run(profile: dict, proxy: dict | None = None) -> dict:
     finally:
         if bridge is not None:
             bridge.close()
+        if singbox is not None:
+            singbox.close()
 
     meta = {
         "profile_id": profile_id,

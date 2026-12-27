@@ -456,7 +456,7 @@ def _migrate_all_secrets(
 
     if "proxies" in tables:
         pxcols = {row[1] for row in conn.execute("PRAGMA table_info(proxies)")}
-        for col in ("password", "refresh_url"):
+        for col in ("password", "refresh_url", "node_json"):
             if col not in pxcols:
                 continue
             for proxy_id, raw_val in conn.execute(
@@ -505,6 +505,14 @@ def _migrate_all_secrets(
                 new_val, changed = _migrate_cipher_string(raw_val, backup_key, target_key=target_key)
                 if changed:
                     conn.execute(f"UPDATE vault_items SET {col}=? WHERE id=?", (new_val, vid))
+
+    if "subscriptions" in tables:
+        for sub_id, raw_val in conn.execute(
+            "SELECT id, url_enc FROM subscriptions WHERE url_enc IS NOT NULL AND url_enc != ''"
+        ):
+            new_val, changed = _migrate_cipher_string(raw_val, backup_key, target_key=target_key)
+            if changed:
+                conn.execute("UPDATE subscriptions SET url_enc=? WHERE id=?", (new_val, sub_id))
 
     if "settings" in tables:
         for skey, raw_val in conn.execute("SELECT key, value FROM settings WHERE value LIKE '%enc:v1:%'"):

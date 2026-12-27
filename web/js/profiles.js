@@ -1037,7 +1037,9 @@ function fillProxyChoices(prefix, selected) {
       choices.push([p.id, p.name + "（Chromium 不支持）"]);
       unavailable.add(p.id);
     } else {
-      choices.push([p.id, `${p.name} · ${p.host}:${p.port}${p.country ? " (" + p.country + ")" : ""}`]);
+      choices.push([p.id, p.node_protocol
+        ? `${p.name} · ${p.node_protocol.toUpperCase()}${p.country ? " (" + p.country + ")" : ""}`
+        : `${p.name} · ${p.host}:${p.port}${p.country ? " (" + p.country + ")" : ""}`]);
     }
   }
   if (selected && !choices.some(([id]) => id === selected)) {
