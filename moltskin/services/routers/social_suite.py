@@ -508,7 +508,12 @@ def synchronizer_start(payload: dict[str, Any]):
     arrange_layout = str(payload.get("arrange_layout") or "")
     if arrange_layout in ("grid", "horizontal", "cascade", "unify"):
         targets = _collect_running_targets([master_id, *valid_followers])
-        window_manager.arrange_browser_windows(targets, layout=arrange_layout)
+        window_manager.arrange_browser_windows(
+            targets, layout=arrange_layout,
+            screen_x=int(payload.get("screen_x") or 0),
+            screen_y=int(payload.get("screen_y") if payload.get("screen_y") is not None else 28),
+            screen_width=int(payload.get("screen_width") or 1728),
+            screen_height=int(payload.get("screen_height") or 1040))
     db.log("synchronizer.start", master_id, {"followers": len(valid_followers)})
     return {"data": state_obj}
 

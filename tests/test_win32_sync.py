@@ -212,3 +212,16 @@ def test_hotkey_manager_failure_is_recorded_not_raised():
 def test_clipboard_read_failure_has_reason():
     with pytest.raises(RuntimeError, match="Windows"):
         win32_sync.read_clipboard_text()
+
+
+def test_push_click_evicts_move_when_queue_full():
+    engine = win32_sync.Win32SyncEngine()
+    engine._queue = __import__("queue").Queue(maxsize=3)
+    for i in range(3):
+        engine._push(("move", i, i, 0, None))
+    engine._push(("click", win32_sync.WM_LBUTTONDOWN, 10, 10, 0, None, 0))
+    items = list(engine._queue.queue)
+    assert items[-1][0] == "click"
+    assert [it[1] for it in items[:2]] == [1, 2]  # oldest move evicted
+    engine._push(("move", 99, 99, 0, None))  # move dropped when full
+    assert list(engine._queue.queue) == items

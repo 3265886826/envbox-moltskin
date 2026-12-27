@@ -686,11 +686,17 @@ class Win32SyncEngine:
         if not self._ready.wait(timeout=timeout):
             self.error = f"同步钩子安装超时（{timeout:.1f}s 未确认），已回退 CDP 同步"
             self.hook_ok = False
+            # Invalidate generation so a late hook-thread confirmation
+            # cannot flip hook_ok/active back on with no replay thread.
+            self._generation += 1
             self._shutdown_threads()
+            self.hook_ok = False
             return False
         if not self.hook_ok:
             # error already set by the hook thread (with GetLastError).
+            self._generation += 1
             self._shutdown_threads()
+            self.hook_ok = False
             return False
         replay_th = threading.Thread(target=self._replay_loop, args=(gen,),
                                      daemon=True, name="envbox-sync-replay")
@@ -767,7 +773,20 @@ class Win32SyncEngine:
         try:
             self._queue.put_nowait(ev)
         except queue.Full:
-            pass
+            if ev[0] == "move":
+                return  # hover moves are expendable
+            # Clicks/keys/wheel must not be dropped because hover moves
+            # flooded the queue: evict oldest move events to make room.
+            with self._queue.mutex:
+                items = self._queue.queue
+                for i, old in enumerate(items):
+                    if old[0] == "move":
+                        del items[i]
+                        break
+                else:
+                    items.popleft()
+                items.append(ev)
+                self._queue.not_empty.notify()
 
     def _hook_thread(self, gen: int) -> None:
         import ctypes

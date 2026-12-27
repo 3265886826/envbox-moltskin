@@ -1269,7 +1269,12 @@ function syncStartPayload() {
     number_max: range.max,
     text: $("syncSameText").value,
   };
-  if ($("syncAutoArrangeByDisplay").checked) payload.arrange_layout = syncArrangeLayout();
+  if ($("syncAutoArrangeByDisplay").checked) {
+    payload.arrange_layout = syncArrangeLayout();
+    const b = selectedSyncDisplayBounds();
+    payload.screen_x = b.x; payload.screen_y = b.y;
+    payload.screen_width = b.width; payload.screen_height = b.height;
+  }
   return payload;
 }
 async function startSyncFromConsole() {
