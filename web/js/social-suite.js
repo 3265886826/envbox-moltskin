@@ -81,7 +81,7 @@ const AGENT_CTRL_META = {
   moltskin: {
     label: "内置中控",
     color: "#4f46e5",
-    svg: `<img class="ag-ctrl-icon" src="/logo-browser.png" alt="Moltskin">`,
+    svg: `<img class="ag-ctrl-icon" src="/logo-browser.png" alt="EnvBox">`,
   },
   cli: {
     label: "CLI",

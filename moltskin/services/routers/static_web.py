@@ -347,25 +347,6 @@ def brand_icon_png(name: str):
     return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
 
-@router.get("/assets/wechat-group-qr.png")
-def wechat_group_qr_png():
-    web_copy = config.WEB_DIR / "assets" / "wechat-group-qr.png"
-    docs_copy = config.WEB_DIR.parent / "docs" / "wechat-group-qr.png"
-    candidates = [p for p in (docs_copy, web_copy) if p.is_file()]
-    if not candidates:
-        raise HTTPException(404)
-    chosen = max(candidates, key=lambda p: p.stat().st_mtime_ns)
-    return FileResponse(chosen, media_type="image/png", headers={"Cache-Control": "no-cache"})
-
-
-_SAFE_FONT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_FONT_MIME_TYPES: dict[str, str] = {
-    ".woff2": "font/woff2",
-    ".woff": "font/woff",
-    ".ttf": "font/ttf",
-    ".otf": "font/otf",
-}
-
 
 @router.get("/fonts/{name}")
 def font(name: str):

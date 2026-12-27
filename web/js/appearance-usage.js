@@ -1,4 +1,4 @@
-/* Moltskin Control Panel Appearance (Theme/Accent/Font) & Usage Charts.
+/* EnvBox Control Panel Appearance (Theme/Accent/Font) & Usage Charts.
  * Extracted from web/i18n.js for clear separation of concerns.
  */
 (function () {

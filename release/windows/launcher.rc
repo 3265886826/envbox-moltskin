@@ -1,7 +1,7 @@
 #include <winver.h>
 
 #ifndef MOLTSKIN_ICON_FILE
-#define MOLTSKIN_ICON_FILE "moltskin.ico"
+#define MOLTSKIN_ICON_FILE "envbox.ico"
 #endif
 
 1 ICON MOLTSKIN_ICON_FILE
@@ -20,12 +20,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "Moltskin Open Source"
-            VALUE "FileDescription", "Moltskin Control Panel Launcher"
+            VALUE "CompanyName", "EnvBox"
+            VALUE "FileDescription", "EnvBox Control Panel Launcher"
             VALUE "FileVersion", "159.0.8154.59"
-            VALUE "InternalName", "Moltskin"
-            VALUE "OriginalFilename", "Moltskin.exe"
-            VALUE "ProductName", "Moltskin Browser"
+            VALUE "InternalName", "EnvBox"
+            VALUE "OriginalFilename", "EnvBox.exe"
+            VALUE "ProductName", "EnvBox"
             VALUE "ProductVersion", "159.0.8154.59"
         END
     END

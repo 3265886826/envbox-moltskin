@@ -469,7 +469,7 @@ async function api(path, options = {}) {
     ...options,
     headers,
   });
-  syncServerVersion(res.headers?.get?.("X-Moltskin-Version"));
+  syncServerVersion(res.headers?.get?.("X-EnvBox-Version"));
   let body = null;
   try { body = await res.json(); } catch (_) { /* 空响应 */ }
   if (!res.ok || (body && body.error)) {
@@ -743,7 +743,7 @@ function go(page) {
   if (fromDrawer) mobileNav.close();
   state.page = page;
   const pageTitles = { windows: "浏览器窗口", trash: "回收站", proxies: "代理 IP", vault: "密码保险箱", extensions: "扩展中心", schedules: "定时任务", logs: "操作日志", settings: "设置", help: "使用帮助" };
-  document.title = "Moltskin";
+  document.title = "EnvBox";
   document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.dataset.page === page));
   document.querySelectorAll(".nav-item").forEach((n) => {
     const active = n.dataset.page === page;

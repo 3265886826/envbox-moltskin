@@ -824,7 +824,7 @@ function renderEngine(engine) {
   const installedHtml = (chromium?.installed_versions || []).map((b) => esc(b.version)).join("<br>") || "—";
   $("enginePanel").innerHTML = `
     <div class="st-stat-grid">
-      <div class="st-stat"><span class="st-stat-label">Moltskin Chromium 默认版本</span><span class="st-stat-val mono">${esc(version)}</span>
+      <div class="st-stat"><span class="st-stat-label">EnvBox Chromium 默认版本</span><span class="st-stat-val mono">${esc(version)}</span>
         ${!chromium?.available && chromium?.message ? `<span class="hint">${esc(chromium.message)}</span>` : ""}</div>
       <div class="st-stat"><span class="st-stat-label">本机运行环境</span><span class="st-stat-val mono">${esc(hostText)}</span></div>
       <div class="st-stat"><span class="st-stat-label">已安装的 Chromium 内核</span><span class="st-stat-val mono">${installedHtml}</span></div>
@@ -1400,7 +1400,7 @@ function renderAppPlugins() {
           <span></span>
         </label>
       </div>
-      <p class="apc-desc">${esc(p.description || "Moltskin 可插拔工作台插件。")}</p>
+      <p class="apc-desc">${esc(p.description || "EnvBox 可插拔工作台插件。")}</p>
       <div class="apc-foot">
         <div class="apc-caps">${caps}</div>
         <div class="apc-ops">
@@ -1448,7 +1448,7 @@ if ($("appPluginsGrid")) {
       const pid = delBtn.dataset.appPluginRemove;
       const ok = await askConfirm({
         title: "移除本地插件目录",
-        text: `确定从 Moltskin 卸载本地插件 <strong>${esc(pid)}</strong> 吗？（不会删除磁盘源码文件）`,
+        text: `确定从 EnvBox 卸载本地插件 <strong>${esc(pid)}</strong> 吗？（不会删除磁盘源码文件）`,
         okText: "确认移除",
         danger: true,
       });
@@ -4097,5 +4097,5 @@ async function runUpdateCheck(manual = false) {
 }
 
 $("sideUpdateBtn")?.addEventListener("click", () => runUpdateCheck(true));
-setTimeout(() => runUpdateCheck(false), 2500);
+/* EnvBox: upstream update check disabled */
 

@@ -32,7 +32,7 @@
               <div class="upd-bar">
                 <div class="upd-meta">
                   <div class="upd-ver-row">
-                    <span class="upd-brand">Moltskin Desktop</span>
+                    <span class="upd-brand">EnvBox Desktop</span>
                     <span class="upd-ver-pill mono" id="updCurVer" data-no-i18n>__MOLTSKIN_VERSION__</span>
                     <span class="upd-status-tag" id="updStatusTag" hidden></span>
                   </div>
@@ -44,7 +44,7 @@
                     <span id="updCheckBtnText">检查更新</span>
                   </button>
                   <button type="button" class="btn primary" id="updInstallBtn" hidden>一键下载并更新</button>
-                  <a class="btn" id="updReleaseLink" href="https://github.com/yushui2022/Moltskin-Browser/releases" target="_blank" rel="noopener noreferrer" hidden>版本详情</a>
+                  <a class="btn" id="updReleaseLink" href="#" target="_blank" rel="noopener noreferrer" hidden>版本详情</a>
                 </div>
               </div>
               <div class="upd-progress-wrap" id="updProgressWrap" hidden>
@@ -302,7 +302,7 @@
                     <option value="custom">自定义启动网址</option>
                     <option value="restore">恢复上次关闭前标签页</option>
                     <option value="blank">空白页</option>
-                    <option value="dashboard">Moltskin 控制台</option>
+                    <option value="dashboard">EnvBox 控制台</option>
                   </select>
                 </div>
               </div>
@@ -1081,7 +1081,7 @@
                 <div class="st-row" style="padding-top:0">
                   <div class="st-row-info">
                     <span class="st-row-label">启用经典 54345 免改脚本兼容端口（默认关闭）</span>
-                    <span class="st-row-desc">仅绑定本机 127.0.0.1 且拦截跨站网页 Origin / Sec-Fetch-Site；开启后，写死 <code>http://127.0.0.1:54345/browser/open</code> 的比特浏览器脚本无需改动即可直接拉起 Moltskin 窗口</span>
+                    <span class="st-row-desc">仅绑定本机 127.0.0.1 且拦截跨站网页 Origin / Sec-Fetch-Site；开启后，写死 <code>http://127.0.0.1:54345/browser/open</code> 的比特浏览器脚本无需改动即可直接拉起 EnvBox 窗口</span>
                   </div>
                   <select class="st-sr-select" id="bbCompatEnabled" tabindex="-1"><option value="false">关闭</option><option value="true">开启</option></select>
                   <button type="button" class="st-switch" id="bbCompatEnabledSwitch" role="switch" aria-checked="false" data-bind-select="bbCompatEnabled" aria-label="启用经典 54345 兼容端口"></button>
@@ -1169,6 +1169,7 @@
               </div>
             </div>
           </div>
+          <div class="panel"><div class="panel-head">开源许可</div><div class="panel-body" style="color:var(--muted);line-height:1.7"><p style="margin:0">EnvBox 基于 Moltskin 开源项目（MIT License，Copyright (c) 2026 Orlando Liu and Moltskin contributors）二次开发，完整许可证见安装目录 LICENSE / NOTICE。</p></div></div>
         </div>
       </div>
     </section>
@@ -1179,9 +1180,6 @@
         <div class="page-title">
           <h1>使用帮助</h1>
           <p>代理配置、指纹隔离、多窗口运营与外部 AI 接入指南</p>
-        </div>
-        <div class="head-actions">
-          <a class="btn" href="https://github.com/yushui2022/Moltskin-Browser" target="_blank" rel="noopener noreferrer"><svg class="brand-ico" aria-hidden="true"><use href="#b-github"></use></svg><span>GitHub 开源仓库</span><svg class="i" aria-hidden="true" style="width:13px;height:13px;opacity:.65"><use href="#i-arrow-up-right"></use></svg></a>
         </div>
       </header>
       <div class="scroll">
@@ -1202,39 +1200,6 @@
               <div class="help-cmd">
                 <code class="mono" id="helpMcpCmd" translate="no">moltskin-browser install-skills --with-mcp</code>
                 <button class="btn small" type="button" id="helpCopyMcpBtn"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>复制</button>
-              </div>
-            </div>
-          </div>
-          <div class="panel help-github-card">
-            <div class="panel-head">
-              <span class="help-card-head">
-                <span class="help-card-ico is-github" aria-hidden="true"><svg class="brand-ico"><use href="#b-github"></use></svg></span>
-                <span>GitHub 开源项目与社区共建</span>
-                <span class="help-gh-badge is-pledge">永久开源 · 无内购服务</span>
-                <span class="help-gh-badge">欢迎提交 Issue 与 PR</span>
-              </span>
-              <a class="help-gh-slug mono" href="https://github.com/yushui2022/Moltskin-Browser" target="_blank" rel="noopener noreferrer" translate="no">github.com/yushui2022/Moltskin-Browser<svg class="i" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
-            </div>
-            <div class="panel-body help-gh-body">
-              <div class="help-gh-main">
-                <p class="help-gh-desc">Moltskin Browser 未来将一直保持开源，且无任何内购或付费订阅服务，持续跟进上游 Chromium 安全版本与原生反检测指纹内核。诚挚欢迎大家扫码加入开源社区交流群，或通过提交 Issue、Pull Request 一起建设社区。</p>
-                <div class="help-cmd">
-                  <code class="mono" id="helpGithubUrl" translate="no">https://github.com/yushui2022/Moltskin-Browser</code>
-                  <button class="btn small" type="button" id="helpCopyGithubBtn"><svg class="i" aria-hidden="true"><use href="#i-copy"></use></svg>复制地址</button>
-                </div>
-                <div class="help-card-foot">
-                  <a class="btn small primary" href="https://github.com/yushui2022/Moltskin-Browser" target="_blank" rel="noopener noreferrer"><svg class="brand-ico" aria-hidden="true"><use href="#b-github"></use></svg>访问 GitHub 项目</a>
-                  <a class="btn small" href="https://github.com/yushui2022/Moltskin-Browser/issues/new/choose" target="_blank" rel="noopener noreferrer"><svg class="i" aria-hidden="true"><use href="#i-edit"></use></svg>提交 Issue（问题与建议）</a>
-                  <a class="btn small" href="https://github.com/yushui2022/Moltskin-Browser/pulls" target="_blank" rel="noopener noreferrer"><svg class="i" aria-hidden="true"><use href="#i-shuffle"></use></svg>提交 Pull Request</a>
-                  <a class="btn small" href="https://github.com/yushui2022/Moltskin-Browser/releases" target="_blank" rel="noopener noreferrer"><svg class="i" aria-hidden="true"><use href="#i-export"></use></svg>版本更新 (Releases)</a>
-                </div>
-              </div>
-              <div class="help-gh-qr">
-                <a class="help-qr-frame" href="/assets/wechat-group-qr.png" target="_blank" rel="noopener noreferrer" title="点击查看高清群二维码">
-                  <img src="/assets/wechat-group-qr.png" alt="Moltskin 开源社区微信群二维码" loading="lazy" decoding="async">
-                </a>
-                <strong class="help-qr-title">微信扫码加入开源社区群</strong>
-                <a class="help-qr-sub" href="https://github.com/yushui2022/Moltskin-Browser#readme" target="_blank" rel="noopener noreferrer">群码过期可前往 GitHub 获取最新码 ↗</a>
               </div>
             </div>
           </div>

@@ -346,7 +346,7 @@ function renderEditorSettings() {
   const chromiumInfo = engine?.chromium;
   $("fHostOs").textContent = chromiumInfo?.host_os || (engine ? "未提供" : "正在读取…");
   $("fHostArch").textContent = chromiumInfo?.host_arch || (engine ? "未提供" : "正在读取…");
-  $("fBrowserSummary").textContent = ["Moltskin Chromium", $("fChromiumVersion").value || chromiumInfo?.version, chromiumInfo?.host_os].filter(Boolean).join(" · ");
+  $("fBrowserSummary").textContent = ["EnvBox Chromium", $("fChromiumVersion").value || chromiumInfo?.version, chromiumInfo?.host_os].filter(Boolean).join(" · ");
   $("fFingerprintSummary").textContent = chromiumConfigSummary({
     browser_language: $("fBrowserLanguage").value, browser_timezone: $("fBrowserTimezone").value,
     browser_window_size: $("fBrowserWindowSize").value, chromium_screen: $("fChromiumScreen").value,
@@ -749,7 +749,7 @@ function setEngineFields(prefix, saved = null) {
     }
     $(prefix + hintId).textContent = !state.engine ? "正在读取内核信息…" :
       supported === undefined ? `选择支持${label}权限的已安装内核后可设置。` :
-      !supported ? `需要安装支持${label}权限的 Moltskin Chromium，才能以阻止模式启动。` :
+      !supported ? `需要安装支持${label}权限的 EnvBox Chromium，才能以阻止模式启动。` :
       field === "Geolocation" ? "自动定位使用代理出口坐标。缺少出口坐标时，窗口和自检都将阻止网站读取位置。" :
       "选择阻止后，" + message;
   }

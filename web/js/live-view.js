@@ -130,8 +130,8 @@ function _liveApplyMeta(meta) {
         const isBlank = _isBlankUrl(t.url);
         const rawTitle = String(t.title || "").trim();
         const cleanTitle = (rawTitle && rawTitle.toLowerCase() !== "about:blank") ? rawTitle : "";
-        const label = (cleanTitle || (isWb ? "Moltskin 起始页" : isBlank ? "新标签页" : t.url) || "新标签页").slice(0, 26);
-        const tip = isWb ? "Moltskin 独立环境起始页" : isBlank ? "新标签页" : (t.url || cleanTitle || "");
+        const label = (cleanTitle || (isWb ? "EnvBox 起始页" : isBlank ? "新标签页" : t.url) || "新标签页").slice(0, 26);
+        const tip = isWb ? "EnvBox 独立环境起始页" : isBlank ? "新标签页" : (t.url || cleanTitle || "");
         return `<div class="live-tab${t.active ? " active" : ""}" data-live-tab="${esc(t.target_id)}" title="${esc(tip)}">
           <svg class="i tab-ico" aria-hidden="true"><use href="${isWb ? "#i-shield" : "#i-globe"}"/></svg>
           <span>${esc(label)}</span>
@@ -347,7 +347,7 @@ window._syncLiveStageAiAura = function _syncLiveStageAiAura(profileId, pulseMs =
     pill.classList.toggle("is-paused", isPausedHere);
     if (acting || isPausedHere) {
       const p = (state.profiles || []).find((x) => x.id === profileId);
-      if (titleEl) titleEl.textContent = p ? p.name : "Moltskin Agent";
+      if (titleEl) titleEl.textContent = p ? p.name : "EnvBox Agent";
       if (isPausedHere) {
         if (txt) txt.textContent = "人工接管中 · AI 已暂停";
         if (takeBtn) {

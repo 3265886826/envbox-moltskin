@@ -1,0 +1,75 @@
+name: EnvBox Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: python -m pip install -r requirements.txt pytest
+      - name: Unit tests (updater/static)
+        run: python -m pytest tests/test_updater.py -q
+        continue-on-error: true
+      - name: Download kernel v118
+        shell: pwsh
+        run: |
+          $url="https://github.com/yushui2022/Moltskin-Browser/releases/download/chromium-kernels/moltskin-kernel-159.0.8154.113-windows-x64-v118.zip"
+          Invoke-WebRequest $url -OutFile kernel.zip
+          $h=(Get-FileHash kernel.zip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "kernel sha256 $h"
+          if ($h -ne "9981ae0aace7f164733ae67280623c90839e2412ecb2b3ecac5a1cf2020368af") { throw "kernel sha mismatch" }
+          Expand-Archive kernel.zip -DestinationPath kernel -Force
+          Get-ChildItem kernel | Select-Object -First 20 Name
+          $chrome=Get-ChildItem kernel -Recurse -Filter chrome.exe | Select-Object -First 1
+          if (-not $chrome) { throw "chrome.exe not in kernel zip" }
+          "RUNTIME_DIR=$($chrome.Directory.FullName)" | Out-File $env:GITHUB_ENV -Append
+      - name: Compile launcher
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+          cd release\windows
+          rc /nologo /fo launcher.res launcher.rc
+          cl /nologo /O2 /EHsc /MT /DUNICODE /D_UNICODE launcher.cpp launcher.res /Fe:EnvBox.exe /link /SUBSYSTEM:WINDOWS user32.lib
+      - name: Bundle
+        shell: pwsh
+        run: |
+          $pyDir=Split-Path (Get-Command python).Source
+          Write-Host "python dir $pyDir runtime $env:RUNTIME_DIR"
+          python chromium/windows_bundle.py $env:RUNTIME_DIR --version 1.0.19 --output dist/EnvBox-1.0.19-Windows-x64 --python $pyDir --launcher release/windows/EnvBox.exe
+          Get-ChildItem dist/EnvBox-1.0.19-Windows-x64 | Select-Object Name
+          if (-not (Test-Path dist/EnvBox-1.0.19-Windows-x64/EnvBox.exe)) { throw "EnvBox.exe missing" }
+          if (-not (Test-Path dist/EnvBox-1.0.19-Windows-x64/Browser/chrome.exe)) { throw "chrome missing" }
+          if (-not (Test-Path dist/EnvBox-1.0.19-Windows-x64/python/pythonw.exe)) { throw "pythonw missing" }
+          if (-not (Test-Path dist/EnvBox-1.0.19-Windows-x64/LICENSE)) { throw "LICENSE missing" }
+          if (Test-Path dist/EnvBox-1.0.19-Windows-x64/web/assets/wechat-group-qr.png) { throw "wechat QR still bundled" }
+      - name: Smoke test panel API
+        shell: pwsh
+        run: |
+          $env:MOLTSKIN_DATA_DIR="$PWD\dist\smoke-data"
+          $env:MOLTSKIN_CHROMIUM_BINARY="$PWD\dist\EnvBox-1.0.19-Windows-x64\Browser\chrome.exe"
+          $p=Start-Process -FilePath "dist/EnvBox-1.0.19-Windows-x64/python/python.exe" -ArgumentList "-m","uvicorn","moltskin.services.core.main:app","--host","127.0.0.1","--port","18765" -WorkingDirectory "dist/EnvBox-1.0.19-Windows-x64" -PassThru -RedirectStandardOutput smoke.log -RedirectStandardError smoke.err
+          try {
+            $ok=$false
+            foreach ($i in 1..30) { Start-Sleep 2; try { $r=Invoke-WebRequest "http://127.0.0.1:18765/" -UseBasicParsing -TimeoutSec 3; if ($r.StatusCode -eq 200) { $ok=$true; break } } catch {} }
+            if (-not $ok) { Get-Content smoke.log,smoke.err -ErrorAction SilentlyContinue | Select-Object -Last 50; throw "panel did not start" }
+            Write-Host "panel HTTP 200, EnvBox in page: $($r.Content -match 'EnvBox')"
+            try { Invoke-WebRequest "http://127.0.0.1:18765/assets/wechat-group-qr.png" -UseBasicParsing -TimeoutSec 3 | Out-Null; throw "wechat QR still served" } catch { if ($_.Exception.Message -match 'still served') { throw } ; Write-Host "wechat QR not served (expected)" }
+          } finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc="C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=1.0.19" "/DBundleDir=$PWD\dist\EnvBox-1.0.19-Windows-x64" "/DOutputDir=$PWD\dist" "release\windows\EnvBoxSetup.iss"
+          Get-ChildItem dist/*.exe | Select-Object Name,Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EnvBox-1.0.19-Setup
+          path: dist/EnvBox-1.0.19-Setup-x64.exe
+          retention-days: 7

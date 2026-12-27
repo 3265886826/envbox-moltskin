@@ -39,7 +39,7 @@ GITHUB_RELEASES_API = os.environ.get(
 EXPECTED_APPLE_TEAM_ID = "XB63DYMB2Y"
 DEFAULT_OSS_BUNDLE_ID = "org.moltskin.app"
 _CUSTOM_CHANNEL_BLOCK_MSG = (
-    "当前为带扩展的定制/Pro 版本，尚未配置独立更新源；已自动屏蔽公开开源版更新，防止覆盖已安装的扩展功能。"
+    "EnvBox 已禁用上游自动更新，更新请使用 EnvBox 安装包。"
 )
 
 _STAGE_WEIGHT = {
@@ -143,7 +143,7 @@ def get_update_channel_info(
     except Exception:  # noqa: BLE001
         loaded_ext_ids = set()
 
-    custom_edition = bool(
+    custom_edition = True or bool(
         loaded_ext_ids
         or bundled_exts
         or (bundle_id and bundle_id != DEFAULT_OSS_BUNDLE_ID)
