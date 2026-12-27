@@ -44,6 +44,21 @@ removed -- the old EnvBox engine never sent them and they can flip
 Chrome's focus state away from the view that should receive input.
 Counters in status() show captured/queued/filtered/posted so a
 screenshot of the sync status line localizes any remaining failure.
+
+v1.0.27 menu-item clicks (profile / three-dot / context menu): the
+master menu closes on mouse-up, so by the time the queued click was
+hit-tested on the replay thread the popup was already gone, the point
+hit the master main window inside the page area, and the click was
+dropped as ``page_via_cdp`` while the follower menu stayed open.
+Fixes: (1) the last-seen master menu rect is cached (hover moves +
+periodic poll) and a click whose capture time falls inside that rect
+is still routed to the follower menu; (2) popup detection no longer
+depends on the ``Chrome_WidgetWin_N`` suffix -- any owned / WS_POPUP
+top-level window of the browser pid that is not the main window counts
+(profile bubble included); (3) follower menu clicks are verified
+(popup closed or submenu opened) and retried with escalating delivery
+(SendMessageTimeout -> PostMessage+activation -> real SendInput click
+with cursor/focus restore) instead of fire-and-forget PostMessage.
 """
 
 from __future__ import annotations
@@ -181,6 +196,72 @@ def is_popup_class(cls: str) -> bool:
     """Chrome menu/popup window classes (main window is Chrome_WidgetWin_1)."""
     cls = cls or ""
     return cls == "#32768" or (cls.startswith("Chrome_WidgetWin_") and not cls.endswith("_1"))
+
+
+WS_POPUP = 0x80000000
+WS_CHILD = 0x40000000
+
+
+def is_menu_window(cls: str, style: int, owned: bool, is_main: bool) -> bool:
+    """Menu/bubble popup detection that does not trust the class suffix.
+
+    Chromium menus and bubbles (profile, three-dot, context menu,
+    bookmark/app menus) are owned WS_POPUP top-level windows; their
+    class is Chrome_WidgetWin_<n> where <n> is not guaranteed != 1 for
+    every bubble type. A second browser window is WS_OVERLAPPED and
+    unowned, so style+ownership separates popups from windows.
+    """
+    if is_main:
+        return False
+    cls = cls or ""
+    if cls == "#32768":
+        return True
+    if not cls.startswith("Chrome_WidgetWin_"):
+        return False
+    style = int(style or 0) & 0xFFFFFFFF
+    if style & WS_CHILD:
+        return False
+    return bool(style & WS_POPUP) or bool(owned) or is_popup_class(cls)
+
+
+def point_in_rect(x: int, y: int, rect: tuple[int, int, int, int] | None) -> bool:
+    if not rect:
+        return False
+    left, top, w, h = rect
+    return left <= x < left + w and top <= y < top + h
+
+
+def cached_menu_rect(cache: tuple[tuple[int, int, int, int], float] | None,
+                     x: int, y: int, event_ts: float,
+                     max_age: float = 1.5) -> tuple[int, int, int, int] | None:
+    """Menu rect from cache when the live popup already closed.
+
+    The master menu closes on mouse-up; a queued click hit-tested after
+    that must still route to the follower menu if the click was captured
+    while/just after the menu was seen at that point.
+    """
+    if not cache:
+        return None
+    rect, seen_ts = cache
+    if event_ts - seen_ts > max_age:
+        return None
+    return rect if point_in_rect(x, y, rect) else None
+
+
+def classify_client_point(client_y: int, page_top_offset: int) -> str:
+    """'chrome_ui' (tabs/toolbar/bookmarks) vs 'page' content area."""
+    if page_top_offset and client_y > page_top_offset + 2:
+        return "page"
+    return "chrome_ui"
+
+
+def page_relative(client_x: int, client_y: int, client_w: int, client_h: int,
+                  page_top_offset: int) -> tuple[float, float]:
+    """Relative coords inside the page viewport (0..1, clamped)."""
+    page_h = max(1, client_h - max(0, page_top_offset))
+    rx = client_x / max(1, client_w)
+    ry = (client_y - max(0, page_top_offset)) / page_h
+    return (min(1.0, max(0.0, rx)), min(1.0, max(0.0, ry)))
 
 
 def delay_seconds(option: Any, *, kind: str = "click", rng: Any = None) -> float:
@@ -352,6 +433,11 @@ def _configure_dlls(user32: Any, kernel32: Any, hookproc_type: Any = None,
         "SetTimer": ([vp, ctypes.c_size_t, ctypes.c_uint, vp], ctypes.c_size_t),
         "KillTimer": ([vp, ctypes.c_size_t], ctypes.c_bool),
         "GetCursorPos": ([ctypes.POINTER(wintypes.POINT)], ctypes.c_bool),
+        "SetCursorPos": ([ctypes.c_int, ctypes.c_int], ctypes.c_bool),
+        "SendInput": ([ctypes.c_uint, vp, ctypes.c_int], ctypes.c_uint),
+        "AttachThreadInput": ([ctypes.c_uint, ctypes.c_uint, ctypes.c_bool],
+                              ctypes.c_bool),
+        "GetSystemMetrics": ([ctypes.c_int], ctypes.c_int),
         "OpenClipboard": ([vp], ctypes.c_bool),
         "CloseClipboard": ([], ctypes.c_bool),
         "GetClipboardData": ([ctypes.c_uint], vp),
@@ -648,6 +734,13 @@ class Win32SyncEngine:
         self.hook_reinstalls: int = 0
         self.page_top_offset: int = 0
         self.viewport_height: int = 0
+        # Page-area delivery: callable(follower_pid, event_dict) -> bool.
+        # Set by window_manager (persistent CDP Input.dispatchMouseEvent);
+        # when None, page clicks fall back to PostMessage on the main HWND.
+        self.page_handler: Callable[[int, dict[str, Any]], bool] | None = None
+        # Last-seen master menu rect + monotonic ts (menu closes on
+        # mouse-up before the queued click is hit-tested).
+        self._menu_cache: tuple[tuple[int, int, int, int], float] | None = None
         self._master_foreground_cached: bool = False
         self._log_path: Any = None
 
@@ -694,6 +787,7 @@ class Win32SyncEngine:
         self.last_replay_at = 0.0
         self.last_drop_reason = ""
         self.hook_reinstalls = 0
+        self._menu_cache = None
         while True:  # drain stale events from a previous session
             try:
                 self._queue.get_nowait()
@@ -772,6 +866,9 @@ class Win32SyncEngine:
             "master_hwnd_value": int(self._master_hwnd or 0),
             "follower_hwnd_values": [int(h or 0) for h in self._follower_hwnds.values()],
             "page_top_offset": self.page_top_offset,
+            "menu_cache_age_s": round(time.monotonic() - self._menu_cache[1], 2)
+            if self._menu_cache else None,
+            "page_handler_set": self.page_handler is not None,
             "delay_click": self.delay_click,
             "delay_input": self.delay_input,
         }
@@ -836,18 +933,23 @@ class Win32SyncEngine:
                 mk |= flag
         return mk
 
+    @staticmethod
+    def _is_move_ev(ev: tuple) -> bool:
+        return ev[0] == "move" or (ev[0] == "raw_mouse" and len(ev) > 1
+                                   and ev[1] == WM_MOUSEMOVE)
+
     def _push(self, ev: tuple) -> None:
         try:
             self._queue.put_nowait(ev)
         except queue.Full:
-            if ev[0] == "move":
+            if self._is_move_ev(ev):
                 return  # hover moves are expendable
             # Clicks/keys/wheel must not be dropped because hover moves
             # flooded the queue: evict oldest move events to make room.
             with self._queue.mutex:
                 items = self._queue.queue
                 for i, old in enumerate(items):
-                    if old[0] == "move":
+                    if self._is_move_ev(old):
                         del items[i]
                         break
                 else:
@@ -918,7 +1020,7 @@ class Win32SyncEngine:
                         self._count("captured_mouse")
                         self.last_event_at = time.monotonic()
                         self._push(("raw_mouse", msg, int(s.pt.x), int(s.pt.y),
-                                    int(s.mouseData)))
+                                    int(s.mouseData), time.monotonic()))
             except Exception:  # noqa: BLE001 - a hook proc must never raise
                 pass
             return u.CallNextHookEx(None, code, wp, lp)
@@ -1062,7 +1164,15 @@ class Win32SyncEngine:
         u.EnumWindows(ENUMPROC(cb), 0)
         return best[0]
 
-    def _find_popup(self, u, pid: int, main_hwnd, prefer: tuple[int, int] | None):
+    def _is_menu_hwnd(self, u, hwnd, main_hwnd) -> bool:
+        if not hwnd or (main_hwnd and int(hwnd) == int(main_hwnd)):
+            return False
+        cls = self._class_name(u, hwnd)
+        style = int(u.GetWindowLongPtrW(hwnd, -16)) & 0xFFFFFFFF  # GWL_STYLE
+        owned = bool(u.GetWindow(hwnd, 4))  # GW_OWNER
+        return is_menu_window(cls, style, owned, False)
+
+    def _find_popups(self, u, pid: int, main_hwnd) -> list:
         import ctypes
         from ctypes import wintypes
         found: list = []
@@ -1070,20 +1180,23 @@ class Win32SyncEngine:
 
         def cb(hwnd, _lp):
             try:
-                if (self._pid_of(u, hwnd) == pid and hwnd != main_hwnd
-                        and u.IsWindowVisible(hwnd)):
-                    cls = self._class_name(u, hwnd)
-                    if is_popup_class(cls):
-                        r = wintypes.RECT()
-                        if u.GetWindowRect(hwnd, ctypes.byref(r)) \
-                                and r.right - r.left > 50 and r.bottom - r.top > 30:
-                            found.append((hwnd, (r.left, r.top,
-                                                  r.right - r.left, r.bottom - r.top)))
+                if (self._pid_of(u, hwnd) == pid
+                        and u.IsWindowVisible(hwnd)
+                        and self._is_menu_hwnd(u, hwnd, main_hwnd)):
+                    r = wintypes.RECT()
+                    if u.GetWindowRect(hwnd, ctypes.byref(r)) \
+                            and r.right - r.left > 50 and r.bottom - r.top > 30:
+                        found.append((hwnd, (r.left, r.top,
+                                              r.right - r.left, r.bottom - r.top)))
             except Exception:  # noqa: BLE001
                 pass
             return True
 
         u.EnumWindows(ENUMPROC(cb), 0)
+        return found
+
+    def _find_popup(self, u, pid: int, main_hwnd, prefer: tuple[int, int] | None):
+        found = self._find_popups(u, pid, main_hwnd)
         if not found:
             return None
         if prefer:
@@ -1112,6 +1225,78 @@ class Win32SyncEngine:
         u.ClientToScreen(hwnd, ctypes.byref(pt))
         return pt.x, pt.y
 
+    def _send_timeout(self, u, hwnd, msg, wparam, lparam, timeout_ms=800) -> bool:
+        import ctypes
+        result = ctypes.c_size_t(0)
+        ok = bool(u.SendMessageTimeoutW(
+            hwnd, msg, wparam, lparam, 0x0002, timeout_ms, ctypes.byref(result)))
+        self._count("menu_send_ok" if ok else "menu_send_fail")
+        return ok
+
+    def _real_click_at(self, u, sx: int, sy: int, down_msg: int) -> bool:
+        """Last-resort real mouse click (SendInput) at a screen point.
+
+        Only used when posted/sent menu clicks left the follower menu
+        open. Cursor position and master foreground are restored.
+        Injected events carry LLMHF_INJECTED, so our own hook ignores
+        them and there is no feedback loop.
+        """
+        import ctypes
+        from ctypes import wintypes
+        # Never click through another app: the point must currently hit
+        # a follower/master browser window.
+        hit = u.WindowFromPoint(wintypes.POINT(sx, sy))
+        hit_pid = self._pid_of(u, hit)
+        if hit_pid not in self.follower_pids:
+            self._count("menu_real_click_blocked")
+            return False
+        cursor = wintypes.POINT()
+        have_cursor = bool(u.GetCursorPos(ctypes.byref(cursor)))
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long),
+                        ("mouseData", ctypes.c_ulong), ("dwFlags", ctypes.c_ulong),
+                        ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class _INPUTUNION(ctypes.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("pad", ctypes.c_byte * 32)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_ulong), ("u", _INPUTUNION)]
+
+        vx = int(u.GetSystemMetrics(76))   # SM_XVIRTUALSCREEN
+        vy = int(u.GetSystemMetrics(77))   # SM_YVIRTUALSCREEN
+        vw = max(1, int(u.GetSystemMetrics(78)))   # SM_CXVIRTUALSCREEN
+        vh = max(1, int(u.GetSystemMetrics(79)))   # SM_CYVIRTUALSCREEN
+        nx = round((sx - vx) * 65535 / max(1, vw - 1))
+        ny = round((sy - vy) * 65535 / max(1, vh - 1))
+        down_flag = {WM_LBUTTONDOWN: 0x0002, WM_RBUTTONDOWN: 0x0008,
+                     WM_MBUTTONDOWN: 0x0020}.get(down_msg, 0x0002)
+        up_flag = {WM_LBUTTONDOWN: 0x0004, WM_RBUTTONDOWN: 0x0010,
+                   WM_MBUTTONDOWN: 0x0040}.get(down_msg, 0x0004)
+        move_abs = 0x0001 | 0x8000 | 0x4000  # MOVE|ABSOLUTE|VIRTUALDESK
+
+        def send(flags: int) -> bool:
+            inp = INPUT()
+            inp.type = 0  # INPUT_MOUSE
+            inp.u.mi = MOUSEINPUT(nx, ny, 0, flags, 0, 0)
+            return int(u.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))) == 1
+
+        ok = send(move_abs)
+        time.sleep(0.04)
+        ok = send(move_abs | down_flag) and ok
+        time.sleep(0.07)
+        ok = send(move_abs | up_flag) and ok
+        if have_cursor:
+            u.SetCursorPos(int(cursor.x), int(cursor.y))
+        if self._master_hwnd:
+            try:
+                u.SetForegroundWindow(self._master_hwnd)
+            except Exception:  # noqa: BLE001
+                pass
+        self._count("menu_real_click" if ok else "menu_real_click_fail")
+        return ok
+
     def _replay_menu_click(self, pid: int, rel_x: int, rel_y: int,
                            menu_w: int, menu_h: int, down_msg: int = WM_LBUTTONDOWN) -> None:
         up_msg = {WM_LBUTTONDOWN: WM_LBUTTONUP, WM_RBUTTONDOWN: WM_RBUTTONUP,
@@ -1124,24 +1309,71 @@ class Win32SyncEngine:
                 time.sleep(delay)
             u, _, _ = self._user32()
             # The follower popup may lag the master's (its own menu opens
-            # after the replayed toolbar/tab click): poll briefly.
-            for _ in range(40):
+            # after the replayed toolbar/tab click): poll up to ~2s.
+            hit = None
+            main = None
+            for _ in range(80):
                 if self._stop.is_set() or gen != self._generation:
                     return
                 main = self._find_window(u, pid)
                 hit = self._find_popup(u, pid, main, (menu_w, menu_h))
                 if hit:
-                    menu, (_l, _t, w, h) = hit
-                    x = scale_coord(rel_x, menu_w, w)
-                    y = scale_coord(rel_y, menu_h, h)
-                    lp = pack_xy(x, y)
-                    self._post(u, menu, WM_MOUSEMOVE, 0, lp)
-                    self._post(u, menu, down_msg, mk_for_msg(down_msg, 0), lp)
-                    time.sleep(0.07)
-                    self._post(u, menu, up_msg, mk_for_msg(up_msg, 0), lp)
-                    self.replicated += 1
-                    return
+                    break
                 time.sleep(0.025)
+            if not hit:
+                self._count("menu_popup_not_found")
+                self.last_drop_reason = "被控菜单弹窗未找到"
+                return
+            menu, (ml, mt, w, h) = hit
+            popups_before = len(self._find_popups(u, pid, main))
+            # Desired point in screen coords, then to popup client coords
+            # (window rect may include shadow/border insets).
+            sx = ml + scale_coord(rel_x, menu_w, w)
+            sy = mt + scale_coord(rel_y, menu_h, h)
+            cpt = self._screen_to_client(u, menu, sx, sy)
+            cx, cy = cpt if cpt is not None else (sx - ml, sy - mt)
+            lp = pack_xy(cx, cy)
+
+            def menu_done() -> bool:
+                """Popup closed, or a submenu opened (more popups)."""
+                time.sleep(0.16)
+                if not u.IsWindow(menu) or not u.IsWindowVisible(menu):
+                    return True
+                return len(self._find_popups(u, pid, main)) > popups_before
+
+            # Attempt 1: synchronous send (menu modal loop pumps it).
+            self._post(u, menu, WM_MOUSEMOVE, 0, lp)
+            time.sleep(0.03)
+            self._send_timeout(u, menu, down_msg, mk_for_msg(down_msg, 0), lp)
+            time.sleep(0.07)
+            self._send_timeout(u, menu, up_msg, mk_for_msg(up_msg, 0), lp)
+            self._count("menu_click_sent")
+            if menu_done():
+                self._count("menu_click_verified")
+                self.replicated += 1
+                return
+            # Attempt 2: posted click with activation message first
+            # (inactive follower widget may eat the first click).
+            self._count("menu_click_retry")
+            self._post(u, menu, WM_MOUSEACTIVATE, main or menu,
+                       HTCLIENT | (down_msg << 16))
+            self._post(u, menu, WM_MOUSEMOVE, 0, lp)
+            time.sleep(0.03)
+            self._post(u, menu, down_msg, mk_for_msg(down_msg, 0), lp)
+            time.sleep(0.07)
+            self._post(u, menu, up_msg, mk_for_msg(up_msg, 0), lp)
+            if menu_done():
+                self._count("menu_click_verified")
+                self.replicated += 1
+                return
+            # Attempt 3: real input click at the on-screen item.
+            self._count("menu_click_retry")
+            if self._real_click_at(u, sx, sy, down_msg) and menu_done():
+                self._count("menu_click_verified")
+                self.replicated += 1
+                return
+            self._count("menu_click_still_open")
+            self.last_drop_reason = "被控菜单点击后仍未关闭"
         threading.Thread(target=work, daemon=True, name="envbox-sync-menu").start()
 
     def _refresh_windows(self, u) -> None:
@@ -1152,6 +1384,13 @@ class Win32SyncEngine:
             self._master_foreground_cached = self._master_foreground(u)
         except Exception:  # noqa: BLE001
             pass
+        if self._master_hwnd and self.master_pid:
+            try:
+                hit = self._find_popup(u, self.master_pid, self._master_hwnd, None)
+                if hit:
+                    self._menu_cache = (hit[1], time.monotonic())
+            except Exception:  # noqa: BLE001
+                pass
         if self._master_hwnd and self.viewport_height:
             size = self._client_size(u, self._master_hwnd)
             if size:
@@ -1170,9 +1409,7 @@ class Win32SyncEngine:
         if hit_pid != self.master_pid:
             return None, hit_pid
         root = u.GetAncestor(hit, 2) or hit
-        if not root or int(root) == int(self._master_hwnd or 0):
-            return None, hit_pid
-        if not is_popup_class(self._class_name(u, root)):
+        if not root or not self._is_menu_hwnd(u, root, self._master_hwnd):
             return None, hit_pid
         r = wintypes.RECT()
         if u.GetWindowRect(root, ctypes.byref(r)):
@@ -1222,11 +1459,26 @@ class Win32SyncEngine:
                 continue
             # Raw hook events: hit-test/filter here, not in the callback.
             if ev[0] == "raw_mouse":
-                _, rmsg, rx, ry, mouse_data = ev
+                _, rmsg, rx, ry, mouse_data, ev_ts = ev
                 menu, hit_pid = self._menu_rect_at(u, rx, ry)
                 if hit_pid != self.master_pid:
                     self._drop("not_master")
                     continue
+                if menu is not None:
+                    self._menu_cache = (menu, ev_ts)
+                elif rmsg in BUTTON_MSGS or rmsg == WM_MOUSEMOVE:
+                    # Master menu may already have closed (it closes on
+                    # mouse-up, before this queued event is processed):
+                    # route by the cached rect if the click was captured
+                    # inside it moments ago.
+                    cached = cached_menu_rect(self._menu_cache, rx, ry, ev_ts)
+                    if cached is not None:
+                        menu = cached
+                        self._count("menu_cached_hit")
+                        if rmsg in BUTTON_DOWN_MSGS:
+                            self._menu_cache = None  # consumed by this click
+                    elif rmsg in BUTTON_DOWN_MSGS:
+                        self._menu_cache = None  # click elsewhere closes menu
                 mk = self._mk_flags(u)
                 if rmsg in (WM_MOUSEWHEEL, WM_MOUSEHWHEEL):
                     import ctypes as _ct
@@ -1293,12 +1545,44 @@ class Win32SyncEngine:
                     if cpt is None:
                         self._drop("screen_to_client")
                         continue
-                    if self.page_top_offset and cpt[1] > self.page_top_offset + 2:
-                        # Page content: CDP path syncs click/wheel/fill
-                        # reliably; Win32 PostMessage here would double-fire
-                        # or be ignored by the renderer. Chrome UI above
-                        # the page (tabs/toolbar/menus) stays Win32.
-                        self._count("page_via_cdp")
+                    if classify_client_point(cpt[1], self.page_top_offset) == "page" \
+                            and self.page_handler is not None:
+                        # Page content: dispatch straight into the follower
+                        # renderer via CDP Input (window_manager handler,
+                        # persistent session). The old design relied on a
+                        # JS capture queue in the master page polled every
+                        # 220ms and session-per-event replay on followers;
+                        # move-event floods + wrong-tab attach (NTP/workbench)
+                        # made page clicks/wheel effectively never land.
+                        if msg == WM_MOUSEMOVE and not (mk & _MK_BUTTON_BITS):
+                            self._count("page_hover_skipped")
+                            continue
+                        rx, ry = page_relative(cpt[0], cpt[1], mw, mh,
+                                               self.page_top_offset)
+                        button = {WM_LBUTTONDOWN: "left", WM_LBUTTONUP: "left",
+                                  WM_RBUTTONDOWN: "right", WM_RBUTTONUP: "right",
+                                  WM_MBUTTONDOWN: "middle", WM_MBUTTONUP: "middle",
+                                  }.get(msg, "none")
+                        ev_type = ("mouseMoved" if msg == WM_MOUSEMOVE else
+                                   "mousePressed" if msg in BUTTON_DOWN_MSGS
+                                   else "mouseReleased")
+                        if msg in BUTTON_DOWN_MSGS:
+                            delay = delay_seconds(self.delay_click, kind="click")
+                            if delay:
+                                time.sleep(delay)
+                        for pid, _slave in slaves:
+                            try:
+                                ok = bool(self.page_handler(pid, {
+                                    "type": ev_type, "rx": rx, "ry": ry,
+                                    "button": button, "mk": mk,
+                                }))
+                            except Exception as exc:  # noqa: BLE001
+                                ok = False
+                                self.last_drop_reason = f"页面CDP投递失败：{exc}"
+                            self._count("page_cdp_ok" if ok else "page_cdp_fail")
+                            posted = ok or posted
+                        if posted:
+                            self.replicated += 1
                         continue
                     if msg in BUTTON_DOWN_MSGS:
                         delay = delay_seconds(self.delay_click, kind="click")
@@ -1346,8 +1630,27 @@ class Win32SyncEngine:
                         if cpt is None or not (0 <= cpt[0] < mw and 0 <= cpt[1] < mh):
                             self._drop("wheel_outside")
                             continue
-                        if self.page_top_offset and cpt[1] > self.page_top_offset + 2:
-                            self._count("page_via_cdp")
+                        if classify_client_point(cpt[1], self.page_top_offset) == "page" \
+                                and self.page_handler is not None:
+                            rx, ry = page_relative(cpt[0], cpt[1], mw, mh,
+                                                   self.page_top_offset)
+                            for pid, _slave in slaves:
+                                try:
+                                    ok = bool(self.page_handler(pid, {
+                                        "type": "mouseWheel", "rx": rx, "ry": ry,
+                                        # Win32 delta>0 = wheel up; CDP
+                                        # deltaY>0 = scroll down.
+                                        "delta_x": -delta if msg == WM_MOUSEHWHEEL else 0,
+                                        "delta_y": -delta if msg == WM_MOUSEWHEEL else 0,
+                                        "mk": mk,
+                                    }))
+                                except Exception as exc:  # noqa: BLE001
+                                    ok = False
+                                    self.last_drop_reason = f"滚轮CDP投递失败：{exc}"
+                                self._count("wheel_cdp_ok" if ok else "wheel_cdp_fail")
+                                posted = ok or posted
+                            if posted:
+                                self.replicated += 1
                             continue
                         for _pid, slave in slaves:
                             ssize = self._client_size(u, slave)
@@ -1387,10 +1690,22 @@ class Win32SyncEngine:
                             # is holding Ctrl/Shift on the master), so
                             # keeping it <=~120ms avoids shortcut drift.
                             time.sleep(delay)
-                    for _pid, slave in slaves:
-                        posted = self._post(u, slave, msg, vk,
+                    # Menu open on master: keys (arrows/Enter/Esc/typeahead)
+                    # must go to the follower popup, not its main window.
+                    menu_open = bool(self._menu_cache) and \
+                        now - self._menu_cache[1] < 2.0
+                    if down and vk == 0x1B:  # Esc closes menu
+                        self._menu_cache = None
+                    for pid, slave in slaves:
+                        target = slave
+                        if menu_open:
+                            hit = self._find_popup(u, pid, slave, None)
+                            if hit:
+                                target = hit[0]
+                                self._count("key_to_menu")
+                        posted = self._post(u, target, msg, vk,
                                             key_lparam(scan, extended, down)) or posted
-                        if down and not ctrl and not alt:
+                        if down and not ctrl and not alt and not menu_open:
                             ch = char_for(vk, shift, caps)
                             # Printable chars only: Enter/Backspace/Tab/Esc
                             # are handled by Chrome from the key-down;
@@ -1400,7 +1715,7 @@ class Win32SyncEngine:
                                 raw = ch.encode("utf-16-le")
                                 for i in range(0, len(raw), 2):
                                     unit = int.from_bytes(raw[i:i + 2], "little")
-                                    self._post(u, slave, WM_CHAR, unit, 1)
+                                    self._post(u, target, WM_CHAR, unit, 1)
                 if posted:
                     self.replicated += 1
             except Exception as exc:  # noqa: BLE001

@@ -57,7 +57,8 @@ def test_sync_counters_status_and_light_callback():
     assert "_activate_follower" not in src
     wm=(ROOT/"moltskin/services/core/window_manager.py").read_text()
     assert '"win32_hook_ok"' in wm and '"win32_error"' in wm
-    assert 't in ("click", "contextmenu", "move")' in wm
+    assert "filter_sync_batch" in wm and "page_handler" in wm
+    assert "menu_cached_hit" in src and "menu_click_verified" in src
 
 def test_duobox_brand_and_data_compat():
     iss=(ROOT/"release/windows/EnvBoxSetup.iss").read_text()

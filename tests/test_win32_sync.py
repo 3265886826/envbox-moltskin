@@ -225,3 +225,93 @@ def test_push_click_evicts_move_when_queue_full():
     assert [it[1] for it in items[:2]] == [1, 2]  # oldest move evicted
     engine._push(("move", 99, 99, 0, None))  # move dropped when full
     assert list(engine._queue.queue) == items
+
+
+# --- v1.0.27 menu/page sync redo ---
+
+from moltskin.services.core.win32_sync import (
+    WS_CHILD, WS_POPUP, cached_menu_rect, classify_client_point,
+    is_menu_window, page_relative, point_in_rect,
+)
+from moltskin.services.core.window_manager import (
+    cdp_mouse_params, filter_sync_batch, pick_active_page,
+)
+
+
+def test_is_menu_window_style_and_ownership():
+    # Profile bubble may share the _1 class suffix: owned/popup counts.
+    assert is_menu_window("Chrome_WidgetWin_1", WS_POPUP, True, False)
+    assert is_menu_window("Chrome_WidgetWin_2", WS_POPUP, False, False)
+    assert is_menu_window("#32768", WS_POPUP, False, False)
+    # Second browser window: overlapped, unowned -> not a menu.
+    assert not is_menu_window("Chrome_WidgetWin_1", 0x00CF0000, False, False)
+    assert not is_menu_window("Chrome_WidgetWin_1", WS_POPUP, True, True)
+    assert not is_menu_window("Chrome_WidgetWin_2", WS_CHILD, True, False)
+    assert not is_menu_window("Notepad", WS_POPUP, True, False)
+
+
+def test_cached_menu_rect_after_menu_closed():
+    cache = ((100, 50, 300, 400), 10.0)
+    assert point_in_rect(150, 100, cache[0])
+    assert not point_in_rect(50, 100, cache[0])
+    # Click captured 0.3s after menu last seen, inside rect -> menu click.
+    assert cached_menu_rect(cache, 150, 100, 10.3) == cache[0]
+    # Stale cache or outside point -> not a menu click.
+    assert cached_menu_rect(cache, 150, 100, 12.0) is None
+    assert cached_menu_rect(cache, 500, 100, 10.3) is None
+    assert cached_menu_rect(None, 150, 100, 10.3) is None
+
+
+def test_classify_and_page_relative():
+    assert classify_client_point(60, 112) == "chrome_ui"   # toolbar/bookmarks
+    assert classify_client_point(200, 112) == "page"
+    assert classify_client_point(200, 0) == "chrome_ui"    # offset unknown
+    rx, ry = page_relative(500, 312, 1000, 912, 112)
+    assert rx == 0.5 and ry == 0.25
+    assert page_relative(-5, 50, 1000, 912, 112) == (0.0, 0.0)
+
+
+def test_filter_sync_batch_win32_active_only_fill():
+    events = [{"type": "click"}, {"type": "wheel", "delta_y": 100},
+              {"type": "move"}, {"type": "fill", "value": "x"},
+              {"type": "key", "key": "Enter"}]
+    batch = filter_sync_batch(events, win32_active=True)
+    assert [e["type"] for e in batch] == ["fill"]
+
+
+def test_filter_sync_batch_fallback_coalesces_and_drops_move():
+    events = [{"type": "move"}, {"type": "wheel", "delta_y": 100},
+              {"type": "wheel", "delta_y": 50}, {"type": "click"},
+              {"type": "scroll_to", "y": 10}, {"type": "scroll_to", "y": 99}]
+    batch = filter_sync_batch(events, win32_active=False)
+    assert [e["type"] for e in batch] == ["wheel", "click", "scroll_to"]
+    assert batch[0]["delta_y"] == 150
+    assert batch[2]["y"] == 99
+    assert filter_sync_batch(events, win32_active=False,
+                             sync_clicks=False, sync_scroll=False) == []
+
+
+def test_pick_active_page_includes_ntp_excludes_workbench():
+    pages = [
+        {"target_id": "wb", "url": "http://127.0.0.1:8765/workbench/x"},
+        {"target_id": "ntp", "url": "chrome://newtab/"},
+        {"target_id": "web", "url": "https://example.com/"},
+    ]
+    assert pick_active_page(pages, {"ntp"})["target_id"] == "ntp"
+    assert pick_active_page(pages)["target_id"] == "ntp"
+    assert pick_active_page(pages[:1]) is None
+    assert pick_active_page([]) is None
+
+
+def test_cdp_mouse_params_click_wheel_drag():
+    p = cdp_mouse_params({"type": "mousePressed", "rx": 0.5, "ry": 0.25,
+                          "button": "left", "mk": 4}, 1000, 800)
+    assert (p["x"], p["y"], p["button"], p["buttons"], p["clickCount"]) == \
+        (500.0, 200.0, "left", 1, 1)
+    assert p["modifiers"] == 8  # Shift
+    w = cdp_mouse_params({"type": "mouseWheel", "rx": 0.5, "ry": 0.5,
+                          "delta_y": 120}, 1000, 800)
+    assert w["deltaY"] == 120.0 and "button" not in w
+    r = cdp_mouse_params({"type": "mouseReleased", "rx": 0, "ry": 0,
+                          "button": "right"}, 1000, 800)
+    assert r["buttons"] == 0 and r["clickCount"] == 1

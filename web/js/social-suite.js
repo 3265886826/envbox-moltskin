@@ -1093,7 +1093,7 @@ function renderSyncStatus(st) {
   const w = st.win32 || {};
   const c = w.counters || {};
   if (st.active) {
-    parts.push(`捕获${(c.captured_mouse || 0) + (c.captured_key || 0)} 投递${c.posted || 0} 过滤${c.filtered || 0}${w.last_drop_reason ? "(" + w.last_drop_reason + ")" : ""} 页面CDP${c.page_via_cdp || 0}`);
+    parts.push(`捕获${(c.captured_mouse || 0) + (c.captured_key || 0)} 投递${c.posted || 0} 过滤${c.filtered || 0}${w.last_drop_reason ? "(" + w.last_drop_reason + ")" : ""} 页面点击${c.page_cdp_ok || 0}/${(c.page_cdp_ok || 0) + (c.page_cdp_fail || 0)} 滚轮${c.wheel_cdp_ok || 0}/${(c.wheel_cdp_ok || 0) + (c.wheel_cdp_fail || 0)} 菜单${c.menu_click_verified || 0}/${c.menu_click_sent || 0}${c.menu_popup_not_found ? " 菜单未找到" + c.menu_popup_not_found : ""}${c.menu_click_still_open ? " 菜单未关" + c.menu_click_still_open : ""}`);
     parts.push(`主控HWND${w.master_hwnd_found ? "✓" : "✗"} 被控HWND${w.follower_hwnds_found || 0}/${w.follower_hwnds_total || 0} 钩子重装${w.hook_reinstalls || 0}`);
   }
   if (st.last_error) parts.push(st.last_error);

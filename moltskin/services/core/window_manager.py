@@ -444,13 +444,15 @@ _MASTER_CAPTURE_JS = """
       });
     }, true);
 
-    let wheelTimer = null, wheelAcc = 0;
+    let wheelTimer = null, wheelAcc = 0, wheelX = 0.5, wheelY = 0.5;
     document.addEventListener('wheel', (e) => {
       if (!e.isTrusted) return;
       wheelAcc += e.deltaY || 0;
+      wheelX = e.clientX / Math.max(1, window.innerWidth);
+      wheelY = e.clientY / Math.max(1, window.innerHeight);
       clearTimeout(wheelTimer);
       wheelTimer = setTimeout(() => {
-        if (wheelAcc) push({ type: 'wheel', delta_y: Math.round(wheelAcc) });
+        if (wheelAcc) push({ type: 'wheel', delta_y: Math.round(wheelAcc), rx: wheelX, ry: wheelY });
         wheelAcc = 0;
       }, 120);
     }, { capture: true, passive: true });
@@ -519,6 +521,184 @@ _MASTER_CAPTURE_JS = """
 """
 
 
+def filter_sync_batch(events: list[dict[str, Any]], *, win32_active: bool,
+                      sync_clicks: bool = True, sync_scroll: bool = True,
+                      sync_keyboard: bool = True) -> list[dict[str, Any]]:
+    """Decide which JS-captured master events replay via CDP.
+
+    Win32 engine active: it already replays every click/wheel/key
+    (page area via CDP Input dispatch from the hook, Chrome UI/menus
+    via PostMessage), so JS capture only carries committed IME text
+    (fill). Replaying JS click/wheel too would double-fire.
+
+    Win32 inactive (CDP fallback): click/contextmenu/wheel/scroll/fill/
+    key replay, but mousemove hover is dropped -- session-per-move
+    replay flooded the queue and starved real clicks (v1.0.26 page
+    sync failure), and consecutive wheel/scroll events coalesce.
+    """
+    batch: list[dict[str, Any]] = []
+    for ev in events or []:
+        t = ev.get("type")
+        if win32_active:
+            if t == "fill" and sync_keyboard:
+                batch.append(ev)
+            continue
+        if t in ("click", "contextmenu") and sync_clicks:
+            batch.append(ev)
+        elif t == "wheel" and sync_scroll:
+            if batch and batch[-1].get("type") == "wheel":
+                batch[-1] = {**batch[-1],
+                             "delta_y": float(batch[-1].get("delta_y") or 0)
+                             + float(ev.get("delta_y") or 0)}
+            else:
+                batch.append(ev)
+        elif t == "scroll_to" and sync_scroll:
+            if batch and batch[-1].get("type") == "scroll_to":
+                batch[-1] = ev
+            else:
+                batch.append(ev)
+        elif t in ("fill", "key") and sync_keyboard:
+            batch.append(ev)
+        # move: intentionally dropped (see docstring)
+    return batch
+
+
+def pick_active_page(pages: list[dict[str, Any]],
+                     visible_ids: set[str] | None = None) -> dict[str, Any] | None:
+    """Active user tab: exclude workbench, include NTP/chrome:// pages.
+
+    The old resolve_page_target skipped chrome:// and returned the
+    first tab, so with master/follower on the new-tab page the sync
+    poll/dispatch attached to the workbench tab and NTP clicks (app
+    store shortcut etc.) never synced.
+    """
+    candidates = [pg for pg in pages or []
+                  if pg.get("target_id") and "/workbench/" not in str(pg.get("url") or "")]
+    if not candidates:
+        return None
+    if visible_ids:
+        for pg in candidates:
+            if str(pg["target_id"]) in visible_ids:
+                return pg
+    return candidates[0]
+
+
+def cdp_mouse_params(ev: dict[str, Any], viewport_w: float,
+                     viewport_h: float) -> dict[str, Any]:
+    """Input.dispatchMouseEvent params from a relative page event."""
+    x = float(ev.get("rx", 0.5)) * max(1.0, viewport_w)
+    y = float(ev.get("ry", 0.5)) * max(1.0, viewport_h)
+    mk = int(ev.get("mk") or 0)
+    modifiers = (8 if mk & 4 else 0) | (2 if mk & 8 else 0)  # Shift|Ctrl
+    params: dict[str, Any] = {
+        "type": str(ev.get("type") or "mouseMoved"),
+        "x": x, "y": y, "modifiers": modifiers,
+    }
+    if params["type"] == "mouseWheel":
+        params["deltaX"] = float(ev.get("delta_x") or 0)
+        params["deltaY"] = float(ev.get("delta_y") or 0)
+    else:
+        button = str(ev.get("button") or "none")
+        params["button"] = button
+        params["buttons"] = {"left": 1, "right": 2, "middle": 4}.get(button, 0) \
+            if params["type"] in ("mousePressed", "mouseMoved") else 0
+        if params["type"] in ("mousePressed", "mouseReleased"):
+            params["clickCount"] = 1
+    return params
+
+
+class _FollowerInput:
+    """Persistent CDP session dispatching mouse/wheel into one follower.
+
+    Session-per-event replay (new websocket + attach + humanize per
+    click) was too slow and flooded; this keeps one session, re-picks
+    the visible tab at most every 2s, and reconnects once on failure.
+    """
+
+    def __init__(self, profile_dir: Path) -> None:
+        self._dir = Path(profile_dir)
+        self._lock = threading.Lock()
+        self._session: Any = None
+        self._sid: str = ""
+        self._target_id: str = ""
+        self._viewport: tuple[float, float] = (1280.0, 800.0)
+        self._picked_at: float = 0.0
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+    def _close_locked(self) -> None:
+        if self._session is not None:
+            try:
+                self._session.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._session = None
+        self._sid = ""
+        self._target_id = ""
+
+    def _ensure_locked(self) -> None:
+        if self._session is None:
+            self._session = cdp.CDPBrowserSession(self._dir, timeout=4.0)
+            self._picked_at = 0.0
+        now = time.monotonic()
+        if self._sid and now - self._picked_at < 2.0:
+            return
+        pages = self._session.page_targets()
+        visible: set[str] = set()
+        candidates = [pg for pg in pages if "/workbench/" not in str(pg.get("url") or "")]
+        if len(candidates) > 1:
+            for pg in candidates:
+                try:
+                    sid, _ = self._session.attach_page(str(pg["target_id"]))
+                    state = self._session.eval_main(
+                        sid, "document.visibilityState", await_promise=False)
+                    if str(state or "") == "visible":
+                        visible.add(str(pg["target_id"]))
+                        self._sid, self._target_id = sid, str(pg["target_id"])
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+        page = pick_active_page(pages, visible)
+        if page is None:
+            raise cdp.CDPError("NO_PAGE_TARGET", "被控窗口没有可用标签页", 404)
+        if str(page["target_id"]) != self._target_id or not self._sid:
+            self._sid, _ = self._session.attach_page(str(page["target_id"]))
+            self._target_id = str(page["target_id"])
+        self._picked_at = now
+        try:
+            metrics = self._session.call(
+                "Page.getLayoutMetrics", session_id=self._sid)
+            vp = metrics.get("cssLayoutViewport") or metrics.get("layoutViewport") or {}
+            w, h = float(vp.get("clientWidth") or 0), float(vp.get("clientHeight") or 0)
+            if w > 50 and h > 50:
+                self._viewport = (w, h)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def dispatch(self, ev: dict[str, Any]) -> bool:
+        with self._lock:
+            for attempt in range(2):
+                try:
+                    self._ensure_locked()
+                    params = cdp_mouse_params(ev, *self._viewport)
+                    self._session.call("Input.dispatchMouseEvent", params,
+                                       session_id=self._sid)
+                    return True
+                except Exception:  # noqa: BLE001
+                    self._close_locked()
+                    if attempt == 1:
+                        raise
+            return False
+
+    def eval_active(self, expression: str) -> Any:
+        with self._lock:
+            self._ensure_locked()
+            return self._session.eval_main(self._sid, expression,
+                                           await_promise=False)
+
+
 class SynchronizerManager:
     """Replicates Master window actions or broadcasts multi-window actions across Followers."""
 
@@ -544,6 +724,38 @@ class SynchronizerManager:
         # sync, re-arrange, or input random/same text without the panel.
         self._remembered: dict[str, Any] = {}
         self._hotkey_error: str | None = None
+        self._counters: dict[str, int] = {}
+        self._follower_inputs: dict[str, _FollowerInput] = {}
+        self._pid_dirs: dict[int, Path] = {}
+
+    def _count(self, name: str, n: int = 1) -> None:
+        with self._lock:
+            self._counters[name] = self._counters.get(name, 0) + n
+
+    def _input_for(self, profile_dir: Path) -> _FollowerInput:
+        key = str(profile_dir)
+        with self._lock:
+            inp = self._follower_inputs.get(key)
+            if inp is None:
+                inp = _FollowerInput(Path(profile_dir))
+                self._follower_inputs[key] = inp
+            return inp
+
+    def _page_input_dispatch(self, pid: int, ev: dict[str, Any]) -> bool:
+        """Win32 engine page-area handler: CDP Input into the follower."""
+        profile_dir = self._pid_dirs.get(int(pid))
+        if profile_dir is None:
+            self._count("page_input_no_dir")
+            return False
+        try:
+            ok = self._input_for(profile_dir).dispatch(ev)
+        except Exception as exc:  # noqa: BLE001
+            self._count(f"page_input_fail_{ev.get('type')}")
+            with self._lock:
+                self._last_error = f"页面同步投递失败：{exc}"
+            return False
+        self._count(f"page_input_ok_{ev.get('type')}")
+        return ok
 
     # -- remembered configuration / hotkeys --
     def remember(self, **fields: Any) -> None:
@@ -680,6 +892,7 @@ class SynchronizerManager:
                 },
                 "last_url": self._last_url,
                 "last_error": self._last_error,
+                "sync_counters": dict(self._counters),
             }
         return base
 
@@ -738,11 +951,16 @@ class SynchronizerManager:
         master_dir = dir_resolver(master_id)
         master_pid = _read_profile_pid(master_dir) if master_dir else None
         follower_pids = []
+        self._pid_dirs = {}
+        self._counters = {}
         for fid in clean_followers:
             fdir = dir_resolver(fid)
             pid = _read_profile_pid(fdir) if fdir else None
             if pid:
                 follower_pids.append(pid)
+                if fdir is not None:
+                    self._pid_dirs[int(pid)] = Path(fdir)
+        win32_sync.engine.page_handler = self._page_input_dispatch
         win32_error: str | None = None
         if sys.platform == "win32":
             if master_pid and follower_pids:
@@ -760,7 +978,14 @@ class SynchronizerManager:
         return self.status()
 
     def stop(self) -> dict[str, Any]:
+        win32_sync.engine.page_handler = None
         win32_sync.engine.stop()
+        with self._lock:
+            inputs = list(self._follower_inputs.values())
+            self._follower_inputs = {}
+            self._pid_dirs = {}
+        for inp in inputs:
+            inp.close()
         with self._lock:
             self._active = False
             ev = self._stop_event
@@ -774,7 +999,42 @@ class SynchronizerManager:
 
     def _poll_master_isolated(self, master_dir: Path) -> dict[str, Any] | None:
         with cdp.CDPBrowserSession(master_dir, timeout=3.0) as session:
-            sid, _ = session.attach_page()
+            pages = session.page_targets()
+            visible: set[str] = set()
+            candidates = [pg for pg in pages
+                          if "/workbench/" not in str(pg.get("url") or "")]
+            sid = ""
+            if len(candidates) > 1:
+                for pg in candidates:
+                    try:
+                        cand_sid, _ = session.attach_page(str(pg["target_id"]))
+                        state = session.eval_main(
+                            cand_sid, "document.visibilityState",
+                            await_promise=False)
+                        if str(state or "") == "visible":
+                            visible.add(str(pg["target_id"]))
+                            sid = cand_sid
+                            break
+                    except Exception:  # noqa: BLE001
+                        continue
+            page = pick_active_page(pages, visible)
+            if page is None:
+                return {"url": "", "events": []}
+            if not sid:
+                sid, _ = session.attach_page(str(page["target_id"]))
+            url = str(page.get("url") or "")
+            if url.startswith("chrome://"):
+                # WebUI/NTP: JS capture cannot install; Win32+CDP Input
+                # path carries clicks/wheel. Still report viewport so
+                # page_top_offset stays calibrated.
+                inner_h = 0
+                try:
+                    metrics = session.call("Page.getLayoutMetrics", session_id=sid)
+                    vp = metrics.get("cssLayoutViewport") or {}
+                    inner_h = float(vp.get("clientHeight") or 0)
+                except Exception:  # noqa: BLE001
+                    pass
+                return {"url": url, "events": [], "inner_h": inner_h, "dpr": 1}
             tree = session.call("Page.getFrameTree", session_id=sid)
             frame_id = tree["frameTree"]["frame"]["id"]
             world = session.call(
@@ -802,53 +1062,31 @@ class SynchronizerManager:
             url = str(ev.get("url") or "")
             if url.startswith(("http://", "https://")):
                 cdp.navigate(follower_dir, url, wait_until="domcontentloaded", timeout=15.0)
-        elif kind == "click":
-            sel = str(ev.get("selector") or "")
-            if sel:
-                try:
-                    cdp.click(follower_dir, sel, humanize_input=True, speed=1.6)
-                    return
-                except cdp.CDPError:
-                    pass
-            with cdp.CDPBrowserSession(follower_dir, timeout=4.0) as s:
-                sid, _ = s.attach_page()
-                vp = s.eval_isolated(sid, "({w: window.innerWidth || 1280, h: window.innerHeight || 800})") or {"w": 1280, "h": 800}
-            cdp.click(
-                follower_dir,
-                x=float(ev.get("rx", 0.5)) * float(vp["w"]),
-                y=float(ev.get("ry", 0.5)) * float(vp["h"]),
-                humanize_input=True,
-                speed=1.6,
-            )
-        elif kind == "contextmenu":
-            with cdp.CDPBrowserSession(follower_dir, timeout=4.0) as s:
-                sid, _ = s.attach_page()
-                vp = s.eval_isolated(sid, "({w: window.innerWidth || 1280, h: window.innerHeight || 800})") or {"w": 1280, "h": 800}
-            cdp.click(
-                follower_dir,
-                x=float(ev.get("rx", 0.5)) * float(vp["w"]),
-                y=float(ev.get("ry", 0.5)) * float(vp["h"]),
-                button="right",
-                humanize_input=True,
-                speed=1.6,
-            )
+        elif kind in ("click", "contextmenu"):
+            # Direct CDP Input dispatch at relative coords (persistent
+            # session). Selector/humanize replay was slow and attached
+            # to the wrong tab on NTP; coordinates match the master
+            # layout when windows are unified in size.
+            button = "right" if kind == "contextmenu" else "left"
+            inp = self._input_for(follower_dir)
+            inp.dispatch({"type": "mouseMoved", "rx": ev.get("rx", 0.5),
+                          "ry": ev.get("ry", 0.5), "button": "none"})
+            inp.dispatch({"type": "mousePressed", "rx": ev.get("rx", 0.5),
+                          "ry": ev.get("ry", 0.5), "button": button})
+            inp.dispatch({"type": "mouseReleased", "rx": ev.get("rx", 0.5),
+                          "ry": ev.get("ry", 0.5), "button": button})
         elif kind == "move":
-            with cdp.CDPBrowserSession(follower_dir, timeout=4.0) as s:
-                sid, _ = s.attach_page()
-                vp = s.eval_isolated(sid, "({w: window.innerWidth || 1280, h: window.innerHeight || 800})") or {"w": 1280, "h": 800}
-                s.call("Input.dispatchMouseEvent", {
-                    "type": "mouseMoved",
-                    "x": float(ev.get("rx", 0.5)) * float(vp["w"]),
-                    "y": float(ev.get("ry", 0.5)) * float(vp["h"]),
-                }, session_id=sid)
+            pass  # hover dropped in filter_sync_batch; ignore if present
         elif kind == "wheel":
-            cdp.scroll(follower_dir, delta_y=float(ev.get("delta_y") or 0),
-                       humanize_input=True, speed=1.6)
+            self._input_for(follower_dir).dispatch({
+                "type": "mouseWheel", "rx": ev.get("rx", 0.5),
+                "ry": ev.get("ry", 0.5),
+                "delta_y": float(ev.get("delta_y") or 0),
+            })
         elif kind == "scroll_to":
             y = float(ev.get("y", 0))
-            with cdp.CDPBrowserSession(follower_dir, timeout=4.0) as s:
-                sid, _ = s.attach_page()
-                s.eval_isolated(sid, f"window.scrollTo({{ top: {y}, behavior: 'smooth' }})")
+            self._input_for(follower_dir).eval_active(
+                f"window.scrollTo({{ top: {y}, behavior: 'smooth' }})")
         elif kind == "fill":
             sel = str(ev.get("selector") or "")
             val = str(ev.get("value") or "")
@@ -879,9 +1117,11 @@ class SynchronizerManager:
 
             try:
                 polled = self._poll_master_isolated(master_dir) or {}
+                self._count("poll_ok")
             except Exception as exc:  # noqa: BLE001
+                self._count("poll_fail")
                 with self._lock:
-                    self._last_error = str(exc)
+                    self._last_error = f"主控轮询失败：{exc}"
                 continue
 
             batch: list[dict[str, Any]] = []
@@ -908,19 +1148,11 @@ class SynchronizerManager:
                             batch.append({"type": "url", "url": cur_url})
 
             for ev in polled.get("events") or []:
-                t = ev.get("type")
-                # Page-content events always go through CDP (reliable in
-                # the renderer); Win32 replay skips the page area when
-                # page_top_offset is known, and handles Chrome UI/menus/
-                # keyboard. If offset is unknown (0), Win32 may also
-                # post page clicks -- CDP click uses selector/coords and
-                # a duplicate page click is the lesser evil vs no sync.
-                if t in ("click", "contextmenu", "move") and sync_clicks:
-                    batch.append(ev)
-                elif t in ("scroll_to", "wheel") and sync_scroll:
-                    batch.append(ev)
-                elif t in ("fill", "key") and sync_kb:
-                    batch.append(ev)
+                self._count(f"captured_{ev.get('type')}")
+            batch.extend(filter_sync_batch(
+                polled.get("events") or [], win32_active=win32_active,
+                sync_clicks=sync_clicks, sync_scroll=sync_scroll,
+                sync_keyboard=sync_kb))
 
             if not batch:
                 continue
@@ -936,8 +1168,11 @@ class SynchronizerManager:
                     for f in futs:
                         try:
                             f.result(timeout=12.0)
-                        except Exception:  # noqa: BLE001
-                            pass
+                            self._count(f"applied_{ev.get('type')}")
+                        except Exception as exc:  # noqa: BLE001
+                            self._count(f"apply_fail_{ev.get('type')}")
+                            with self._lock:
+                                self._last_error = f"同步{ev.get('type')}失败：{exc}"
             with self._lock:
                 self._replicated_count += len(batch)
 
