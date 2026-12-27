@@ -79,13 +79,11 @@ jobs:
           # Background process holding install files (panel pythonw stand-in).
           # pythonw.exe is a launcher stub that spawns the real interpreter, so
           # record the real pid from inside each sleeper.
-          $sleeper="import os,time;open(os.environ['PIDFILE'],'w').write(str(os.getpid()));time.sleep(600)"
-          $env:PIDFILE="$PWD\own.pid"
-          Start-Process "$app\python\pythonw.exe" -ArgumentList "-c",$sleeper
+          Set-Content "$PWD\sleeper.py" "import os,sys,time;open(sys.argv[1],'w').write(str(os.getpid()));time.sleep(600)"
+          Start-Process "$app\python\pythonw.exe" -ArgumentList "$PWD\sleeper.py","$PWD\own.pid"
           # Unrelated pythonw outside install dir must survive
           $pyDir=Split-Path (Get-Command python).Source
-          $env:PIDFILE="$PWD\other.pid"
-          Start-Process "$pyDir\pythonw.exe" -ArgumentList "-c",$sleeper
+          Start-Process "$pyDir\pythonw.exe" -ArgumentList "$PWD\sleeper.py","$PWD\other.pid"
           Start-Sleep 3
           $ownId=[int](Get-Content "$PWD\own.pid")
           $otherId=[int](Get-Content "$PWD\other.pid")
