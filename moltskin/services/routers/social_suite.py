@@ -470,6 +470,11 @@ def arrange_windows_endpoint(payload: dict[str, Any] | None = None):
 
 @router.get("/api/v1/synchronizer/status")
 def synchronizer_status():
+    # Panel polling doubles as the hotkey registration trigger, so
+    # Ctrl+Alt+S/R/Z/F/G work before the first sync start of a session
+    # (registration failure, e.g. AdsPower owns a combo, is reported in
+    # status.hotkeys, never raised).
+    window_manager.synchronizer.ensure_hotkeys()
     return {"data": window_manager.synchronizer.status()}
 
 
@@ -491,12 +496,17 @@ def synchronizer_start(payload: dict[str, Any]):
             sync_clicks=bool(payload.get("sync_clicks", True)),
             sync_scroll=bool(payload.get("sync_scroll", True)),
             sync_keyboard=bool(payload.get("sync_keyboard", True)),
+            delay_click=payload.get("delay_click", False),
+            delay_input=payload.get("delay_input", False),
+            text=str(payload.get("text") or ""),
+            number_min=payload.get("number_min"),
+            number_max=payload.get("number_max"),
         )
     except ValueError as exc:
         raise HTTPException(422, detail={"code": "INVALID_SYNC_CONFIG", "message": str(exc)}) from exc
 
     arrange_layout = str(payload.get("arrange_layout") or "")
-    if arrange_layout in ("grid", "horizontal", "cascade"):
+    if arrange_layout in ("grid", "horizontal", "cascade", "unify"):
         targets = _collect_running_targets([master_id, *valid_followers])
         window_manager.arrange_browser_windows(targets, layout=arrange_layout)
     db.log("synchronizer.start", master_id, {"followers": len(valid_followers)})
@@ -517,6 +527,14 @@ def synchronizer_broadcast(payload: dict[str, Any]):
     if not targets:
         raise HTTPException(409, detail={"code": "NO_RUNNING_WINDOWS", "message": "没有正在运行的目标窗口"})
     action = str(payload.get("action") or "navigate")
+    source_profile_id = str(payload.get("source_profile_id") or "")
+    source_target = None
+    if source_profile_id and source_profile_id not in {t[0] for t in targets}:
+        # unify_tabs source may sit outside the broadcast target set.
+        source_dir = _resolve_running_dir_if_alive(source_profile_id)
+        if source_dir is not None:
+            source_target = (source_profile_id, source_dir)
+    designated = payload.get("designated_index")
     results = window_manager.broadcast_action(
         targets,
         action=action,
@@ -528,6 +546,16 @@ def synchronizer_broadcast(payload: dict[str, Any]):
         clear=bool(payload.get("clear", False)),
         submit=bool(payload.get("submit", False)),
         speed=float(payload.get("speed") or 1.3),
+        urls=payload.get("urls"),
+        first_in_current=bool(payload.get("first_in_current", False)),
+        number_min=payload.get("number_min"),
+        number_max=payload.get("number_max"),
+        delay_click=payload.get("delay_click", False),
+        delay_input=payload.get("delay_input", False),
+        source_profile_id=source_profile_id,
+        source_target=source_target,
+        text_mode=str(payload.get("text_mode") or ""),
+        designated_index=int(designated) if designated is not None else None,
     )
     ok_count = sum(1 for r in results if r.get("ok"))
     db.log("synchronizer.broadcast", None, {"action": action, "ok": ok_count, "total": len(results)})

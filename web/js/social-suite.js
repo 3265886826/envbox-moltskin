@@ -1042,134 +1042,365 @@ $("phConfirmBtn").onclick = async () => {
   finally { btn.disabled = false; }
 };
 
-/* 多窗口同步器 */
+/* 多窗口同步操作台（AdsPower 式 Synchronizer） */
+let syncDisplays = [];
+let syncDisplaysLoaded = false;
+let syncStatusCache = { active: false, master_profile_id: "", follower_profile_ids: [], replicated_events: 0 };
+
+function syncMasterId() {
+  return $("syncFollowersBox")?.querySelector('input[name="syncMasterRadio"]:checked')?.value || "";
+}
+function selectedSyncWindowIds(includeMaster = true) {
+  const checked = [...$("syncFollowersBox").querySelectorAll("input[data-sync-window]:checked")]
+    .map((el) => el.dataset.syncWindow);
+  const master = syncMasterId();
+  if (!includeMaster) return checked.filter((id) => id !== master);
+  return master && !checked.includes(master) ? [master, ...checked] : checked;
+}
+function syncArrangeLayout() {
+  return document.querySelector('input[name="syncArrangeLayout"]:checked')?.value || "grid";
+}
+function syncNumberRange() {
+  const min = Number($("syncNumberMin").value);
+  const max = Number($("syncNumberMax").value);
+  if (!Number.isInteger(min) || !Number.isInteger(max)) {
+    toast("随机数字范围请输入整数", true);
+    return null;
+  }
+  if (min > max) {
+    toast("随机数字范围最小值不能大于最大值", true);
+    return null;
+  }
+  return { min, max };
+}
+function syncSelectorExtra() {
+  const selector = $("syncTargetSelector").value.trim();
+  return selector ? { selector } : {};
+}
+
+function renderSyncStatus(st) {
+  syncStatusCache = st || syncStatusCache;
+  const btn = $("syncToggleBtn");
+  btn.textContent = st.active ? "停止同步（Ctrl+Alt+S）" : "启动同步（Ctrl+Alt+S）";
+  btn.className = "btn small " + (st.active ? "sync-running" : "primary");
+  $("syncStateBadge").textContent = st.active
+    ? `实时主从同步：运行中（主控 1 + 被控 ${(st.follower_profile_ids || []).length}）`
+    : "实时主从同步：未开启";
+  const parts = [`已同步 ${st.replicated_events || 0} 次`];
+  /* win32_hook_ok / win32_error 为后端新增字段，旧后端不返回时不显示、不报错 */
+  if (st.win32_hook_ok === true) parts.push("钩子状态：正常");
+  else if (st.win32_hook_ok === false) parts.push(`钩子状态：异常${st.win32_error ? "（" + st.win32_error + "）" : ""}`);
+  else if (st.win32_error) parts.push(`钩子错误：${st.win32_error}`);
+  parts.push("建议先统一大小再启动同步");
+  $("syncStateSub").textContent = parts.join(" · ");
+}
+
+async function populateSyncDisplays() {
+  const sel = $("syncDisplaySelect");
+  if (!sel || syncDisplaysLoaded) return;
+  syncDisplaysLoaded = true;
+  let displays = [];
+  try {
+    if (window.getScreenDetails) {
+      const details = await window.getScreenDetails();
+      displays = (details.screens || []).map((s, i) => ({
+        label: `${s.isPrimary ? "主屏" : "扩展屏 " + i} · ${s.width}×${s.height}`,
+        x: Math.round(s.availLeft ?? s.left ?? 0),
+        y: Math.round(s.availTop ?? s.top ?? 0),
+        width: Math.round(s.availWidth || s.width),
+        height: Math.round(s.availHeight || s.height),
+        primary: !!s.isPrimary,
+      }));
+    }
+  } catch (_) { /* 无多屏权限时回退到当前屏 */ }
+  if (!displays.length) {
+    const s = window.screen || {};
+    displays = [{
+      label: `主屏 · ${s.width || s.availWidth || ""}×${s.height || s.availHeight || ""}`,
+      x: Math.round(s.availLeft ?? 0),
+      y: Math.round(s.availTop ?? 28),
+      width: Math.round(s.availWidth || 1728),
+      height: Math.max(480, Math.round(s.availHeight || 1020)),
+      primary: true,
+    }];
+  }
+  syncDisplays = displays;
+  sel.innerHTML = displays.map((d, i) => `<option value="${i}">${esc(d.label)}</option>`).join("");
+  const primaryIdx = displays.findIndex((d) => d.primary);
+  sel.value = String(primaryIdx >= 0 ? primaryIdx : 0);
+}
+function selectedSyncDisplayBounds() {
+  const d = syncDisplays[Number($("syncDisplaySelect")?.value)] || syncDisplays[0]
+    || { x: 0, y: 28, width: 1728, height: 1020, primary: true };
+  return {
+    x: d.x,
+    y: d.primary ? Math.max(25, d.y) : d.y,
+    width: d.width,
+    height: Math.max(480, d.height),
+  };
+}
+
+function syncMasterUi() {
+  const master = syncMasterId();
+  $("syncFollowersBox").querySelectorAll("[data-sync-row]").forEach((row) => {
+    const isMaster = row.dataset.syncRow === master;
+    row.classList.toggle("is-master", isMaster);
+    const stateEl = row.querySelector(".sync-env-state");
+    if (stateEl) stateEl.textContent = isMaster ? "主控 · 运行中" : "运行中";
+    if (isMaster) {
+      const box = row.querySelector("input[data-sync-window]");
+      if (box) box.checked = true;
+    }
+  });
+  syncSelectAllUi();
+}
+function syncSelectAllUi() {
+  const boxes = [...$("syncFollowersBox").querySelectorAll("input[data-sync-window]")];
+  const all = $("syncSelectAll");
+  if (!all) return;
+  all.checked = boxes.length > 0 && boxes.every((b) => b.checked);
+  all.indeterminate = boxes.some((b) => b.checked) && !all.checked;
+}
+
 async function refreshSyncModal() {
   const running = state.profiles.filter((p) => p.status === "running");
   let syncStatus = { active: false, master_profile_id: "", follower_profile_ids: [], replicated_events: 0 };
   try { syncStatus = await api("/synchronizer/status"); } catch (_) {}
+  renderSyncStatus(syncStatus);
+  populateSyncDisplays();
 
-  $("syncStateBadge").textContent = syncStatus.active
-    ? `实时主从同步：运行中（已同步 ${syncStatus.replicated_events || 0} 次操作）`
-    : "实时主从同步：未开启";
-  $("syncToggleBtn").textContent = syncStatus.active ? "停止实时同步" : "开启实时同步";
-  $("syncToggleBtn").className = "btn small " + (syncStatus.active ? "danger" : "primary");
+  /* 未同步时保留用户上次勾选/主控选择；同步中以服务端状态为准 */
+  const prevRows = $("syncFollowersBox").querySelectorAll("[data-sync-row]");
+  const prevChecked = new Set([...$("syncFollowersBox").querySelectorAll("input[data-sync-window]:checked")]
+    .map((el) => el.dataset.syncWindow));
+  const prevMaster = syncMasterId();
+  const usePrev = prevRows.length > 0 && !syncStatus.active;
 
-  const masterSel = $("syncMasterSelect");
-  if (!running.length) {
-    masterSel.innerHTML = '<option value="">当前没有运行中的窗口（请先打开至少 2 个窗口）</option>';
-    $("syncFollowersBox").innerHTML = '<div class="muted" style="font-size:12px">暂无运行中的浏览器窗口。</div>';
-    return;
-  }
-  const chosenMaster = syncStatus.master_profile_id || running[0].id;
-  masterSel.innerHTML = running.map((p) => `<option value="${p.id}" ${p.id === chosenMaster ? "selected" : ""}>${esc(p.name)}</option>`).join("");
-  const renderFollowers = () => {
-    const mId = masterSel.value;
-    const activeSet = new Set(syncStatus.follower_profile_ids?.length ? syncStatus.follower_profile_ids : running.map((r) => r.id));
-    const others = running.filter((p) => p.id !== mId);
-    $("syncFollowersBox").innerHTML = others.length
-      ? others.map((p) => `<label style="display:flex;align-items:center;gap:8px;font-size:12.5px">
-          <input type="checkbox" data-sync-follower="${p.id}" ${activeSet.has(p.id) ? "checked" : ""}>
-          <span>${esc(p.name)}</span>
-          <span class="dim" style="margin-left:auto">${esc(p.proxy?.exit_ip || "直连")}</span>
-        </label>`).join("")
-      : '<div class="muted" style="font-size:12px">请再打开至少 1 个窗口作为被控端。</div>';
+  const master = (usePrev && running.some((p) => p.id === prevMaster) && prevMaster)
+    || (running.some((p) => p.id === syncStatus.master_profile_id) && syncStatus.master_profile_id)
+    || running[0]?.id || "";
+  const checkedSet = usePrev
+    ? prevChecked
+    : new Set(syncStatus.follower_profile_ids?.length
+      ? [master, ...syncStatus.follower_profile_ids]
+      : running.map((p) => p.id));
+
+  $("syncFollowersBox").innerHTML = running.length
+    ? running.map((p) => {
+      const seq = typeof profileSeq === "function" ? profileSeq(p.id) : "";
+      const isMaster = p.id === master;
+      return `<div class="sync-env-row${isMaster ? " is-master" : ""}" data-sync-row="${p.id}">
+          <input type="checkbox" data-sync-window="${p.id}" ${checkedSet.has(p.id) || isMaster ? "checked" : ""} aria-label="勾选 ${esc(p.name)}">
+          <span class="sync-env-seq">${esc(String(seq))}</span>
+          <span class="sync-env-name" title="${esc(p.name)}">${esc(p.name)}</span>
+          <span class="sync-env-state">${isMaster ? "主控 · 运行中" : "运行中"}</span>
+          <input type="radio" name="syncMasterRadio" value="${p.id}" ${isMaster ? "checked" : ""} aria-label="设 ${esc(p.name)} 为主控">
+        </div>`;
+    }).join("")
+    : '<div class="sync-env-empty">暂无运行中的环境，请先打开至少 2 个窗口。</div>';
+  $("syncEnvHint").textContent = running.length === 1
+    ? "只打开了 1 个窗口，请再打开至少 1 个作为被控端。"
+    : "勾选参与同步/群控的环境，单选一个作为主控窗口。";
+  syncSelectAllUi();
+}
+
+/* 左侧列表交互：点行切换勾选、主控单选、全选 */
+$("syncFollowersBox").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-sync-row]");
+  if (!row || e.target.closest("input")) return;
+  const box = row.querySelector("input[data-sync-window]");
+  if (box) { box.checked = !box.checked; syncSelectAllUi(); }
+});
+$("syncFollowersBox").addEventListener("change", (e) => {
+  if (e.target.matches('input[name="syncMasterRadio"]')) syncMasterUi();
+  else if (e.target.matches("input[data-sync-window]")) syncSelectAllUi();
+});
+$("syncSelectAll").onchange = (e) => {
+  $("syncFollowersBox").querySelectorAll("input[data-sync-window]")
+    .forEach((box) => { box.checked = e.target.checked; });
+  syncMasterUi();
+};
+
+/* 右侧三标签切换 */
+document.querySelectorAll("[data-sync-tab]").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll("[data-sync-tab]").forEach((b) => {
+      b.classList.toggle("active", b === btn);
+      b.setAttribute("aria-selected", b === btn ? "true" : "false");
+    });
+    $("syncTabWindow").hidden = btn.dataset.syncTab !== "window";
+    $("syncTabText").hidden = btn.dataset.syncTab !== "text";
+    $("syncTabTabs").hidden = btn.dataset.syncTab !== "tabs";
   };
-  masterSel.onchange = renderFollowers;
-  renderFollowers();
-}
-
-function selectedSyncWindowIds(includeMaster = true) {
-  const followers = [...$("syncFollowersBox").querySelectorAll("input[data-sync-follower]:checked")].map((el) => el.dataset.syncFollower);
-  const master = $("syncMasterSelect").value;
-  return includeMaster && master ? [master, ...followers] : followers;
-}
+});
+document.querySelectorAll('input[name="syncTextMode"]').forEach((radio) => {
+  radio.onchange = () => {
+    $("syncDesignatedIndex").disabled =
+      document.querySelector('input[name="syncTextMode"]:checked')?.value !== "designated";
+  };
+});
 
 if ($("syncCenterBtn")) $("syncCenterBtn").onclick = async () => {
   await refresh({ silent: true });
   await refreshSyncModal();
   openModal("syncMask");
 };
-if ($("syncUnifyBtn")) $("syncUnifyBtn").onclick = async () => {
-  const ids = selectedSyncWindowIds(true);
-  try {
-    const sx = Math.round(window.screen?.availLeft ?? 0);
-    const sy = Math.max(25, Math.round(window.screen?.availTop ?? 28));
-    const sw = Math.round(window.screen?.availWidth || 1728);
-    const sh = Math.max(480, Math.round(window.screen?.availHeight || 1020));
-    const res = await api("/windows/arrange", { method: "POST", body: JSON.stringify({ layout: "unify", profile_ids: ids, screen_x: sx, screen_y: sy, screen_width: sw, screen_height: sh }) });
-    const sizes = [...new Set((res.items || []).filter((i) => i.ok).map((i) => `${i.bounds.width}x${i.bounds.height}`))];
-    toast(`已统一 ${res.count} 个窗口大小${sizes.length ? "（" + sizes.join("/") + "）" : ""}`);
-  } catch (err) { toast(err.message, true); }
-};
-$("syncTileGridBtn").onclick = async () => {
-  const ids = selectedSyncWindowIds(true);
-  try {
-    const sx = Math.round(window.screen?.availLeft ?? 0);
-    const sy = Math.max(25, Math.round(window.screen?.availTop ?? 28));
-    const sw = Math.round(window.screen?.availWidth || 1728);
-    const sh = Math.max(480, Math.round(window.screen?.availHeight || 1020));
-    const res = await api("/windows/arrange", { method: "POST", body: JSON.stringify({ layout: "grid", profile_ids: ids, screen_x: sx, screen_y: sy, screen_width: sw, screen_height: sh }) });
-    toast(`已宫格排列并置顶 ${res.count} 个窗口`);
-  } catch (err) { toast(err.message, true); }
-};
+/* 弹窗打开期间轮询状态行（已同步次数/钩子状态），不重绘列表以免打断勾选 */
+setInterval(async () => {
+  if (!$("syncMask")?.open) return;
+  try { renderSyncStatus(await api("/synchronizer/status")); } catch (_) {}
+}, 2500);
+
+/* 启动 / 停止 / 重启同步 */
+function syncStartPayload() {
+  const range = syncNumberRange();
+  if (!range) return null;
+  const payload = {
+    master_profile_id: syncMasterId(),
+    follower_profile_ids: selectedSyncWindowIds(false),
+    sync_url: $("syncOptUrl").checked,
+    sync_clicks: $("syncOptClick").checked,
+    sync_scroll: $("syncOptScroll").checked,
+    sync_keyboard: $("syncOptKey").checked,
+    /* 供全局热键（Ctrl+Alt+F/G 等）使用的当前文本管理设置 */
+    delay_click: $("syncDelayClick").checked,
+    delay_input: $("syncDelayInput").checked,
+    number_min: range.min,
+    number_max: range.max,
+    text: $("syncSameText").value,
+  };
+  if ($("syncAutoArrangeByDisplay").checked) payload.arrange_layout = syncArrangeLayout();
+  return payload;
+}
+async function startSyncFromConsole() {
+  const payload = syncStartPayload();
+  if (!payload) return false;
+  if (!payload.master_profile_id || !payload.follower_profile_ids.length) {
+    toast("请先打开至少 2 个窗口，并勾选主控与被控环境", true);
+    return false;
+  }
+  await api("/synchronizer/start", { method: "POST", body: JSON.stringify(payload) });
+  return true;
+}
 $("syncToggleBtn").onclick = async () => {
   try {
     const cur = await api("/synchronizer/status");
     if (cur.active) {
       await api("/synchronizer/stop", { method: "POST" });
       toast("已停止实时主从同步");
-    } else {
-      const master = $("syncMasterSelect").value;
-      const followers = selectedSyncWindowIds(false);
-      await api("/synchronizer/start", {
-        method: "POST",
-        body: JSON.stringify({
-          master_profile_id: master,
-          follower_profile_ids: followers,
-          arrange_layout: "grid",
-          sync_url: $("syncOptUrl").checked,
-          sync_clicks: $("syncOptClick").checked,
-          sync_scroll: $("syncOptScroll").checked,
-          sync_keyboard: $("syncOptKey").checked,
-        }),
-      });
-      toast("已开启实时主从同步并自动宫格对齐窗口");
+    } else if (await startSyncFromConsole()) {
+      toast("已启动实时主从同步");
     }
     await refreshSyncModal();
   } catch (err) { toast(err.message, true); }
 };
-$("syncGoUrlBtn").onclick = async () => {
-  const url = $("syncBroadcastUrl").value.trim();
-  if (!url) return toast("请输入要同步打开的网址", true);
-  const ids = selectedSyncWindowIds(true);
+$("syncRestartBtn").onclick = async () => {
   try {
-    const res = await api("/synchronizer/broadcast", { method: "POST", body: JSON.stringify({ action: "navigate", profile_ids: ids, url }) });
-    toast(`已在 ${res.ok} 个窗口同步打开网址`, res.failed > 0);
+    const cur = await api("/synchronizer/status");
+    if (cur.active) await api("/synchronizer/stop", { method: "POST" });
+    if (await startSyncFromConsole()) toast("已重启实时主从同步");
+    await refreshSyncModal();
   } catch (err) { toast(err.message, true); }
 };
-$("syncTypeSameBtn").onclick = async () => {
-  const text = $("syncBroadcastText").value;
-  if (!text) return toast("请输入文案内容", true);
+
+/* 窗口管理：统一大小 / 显示窗口 / 一键排列（走现有 /windows/arrange） */
+async function arrangeSyncWindows(layout) {
   const ids = selectedSyncWindowIds(true);
+  if (!ids.length) { toast("请先打开并勾选至少 1 个运行中窗口", true); return null; }
+  const b = selectedSyncDisplayBounds();
+  return api("/windows/arrange", {
+    method: "POST",
+    body: JSON.stringify({
+      layout, profile_ids: ids,
+      screen_x: b.x, screen_y: b.y, screen_width: b.width, screen_height: b.height,
+    }),
+  });
+}
+$("syncUnifyBtn").onclick = async () => {
+  try {
+    const res = await arrangeSyncWindows("unify");
+    if (!res) return;
+    const sizes = [...new Set((res.items || []).filter((i) => i.ok).map((i) => `${i.bounds.width}x${i.bounds.height}`))];
+    toast(`已统一 ${res.count} 个窗口大小${sizes.length ? "（" + sizes.join("/") + "）" : ""}`);
+  } catch (err) { toast(err.message, true); }
+};
+$("syncShowWindowsBtn").onclick = async () => {
+  try {
+    /* 现有 API 无单独 bring/置顶接口，用 arrange unify 近似：统一大小并置顶所选窗口 */
+    const res = await arrangeSyncWindows("unify");
+    if (res) toast(`已置顶显示 ${res.count} 个所选窗口`);
+  } catch (err) { toast(err.message, true); }
+};
+$("syncArrangeBtn").onclick = async () => {
+  try {
+    const layout = syncArrangeLayout();
+    const res = await arrangeSyncWindows(layout);
+    if (res) toast(`已按${layout === "cascade" ? "重叠平铺" : "宫格平铺"}排列并置顶 ${res.count} 个窗口`);
+  } catch (err) { toast(err.message, true); }
+};
+
+/* 群控广播（文本管理 / 标签页管理共用） */
+async function syncBroadcast(action, extra, label) {
+  const ids = selectedSyncWindowIds(true);
+  if (!ids.length) { toast("请先打开并勾选至少 1 个运行中窗口", true); return; }
   try {
     const res = await api("/synchronizer/broadcast", {
       method: "POST",
-      body: JSON.stringify({ action: "paste_same", profile_ids: ids, text, selector: $("syncTargetSelector").value.trim() }),
+      body: JSON.stringify({ action, profile_ids: ids, ...extra }),
     });
-    toast(`已在 ${res.ok} 个窗口完成仿真输入`, res.failed > 0);
+    if (typeof res?.ok === "number") toast(`已在 ${res.ok} 个窗口${label}`, res.failed > 0);
+    else toast(`${label}已发送到 ${ids.length} 个窗口`);
   } catch (err) { toast(err.message, true); }
+}
+
+/* 文本管理 */
+$("syncClearTextBtn").onclick = () =>
+  syncBroadcast("clear_text", syncSelectorExtra(), "清空内容");
+$("syncPasteClipboardBtn").onclick = () =>
+  syncBroadcast("paste_clipboard", syncSelectorExtra(), "粘贴内容");
+$("syncRandomNumberBtn").onclick = () => {
+  const range = syncNumberRange();
+  if (!range) return;
+  syncBroadcast("random_number",
+    { number_min: range.min, number_max: range.max, ...syncSelectorExtra() }, "输入随机数字");
 };
-$("syncTypeUniqueBtn").onclick = async () => {
+$("syncTypeSameBtn").onclick = () => {
+  const text = $("syncSameText").value;
+  if (!text) return toast("请输入相同文本内容", true);
+  syncBroadcast("paste_same", { text, ...syncSelectorExtra() }, "完成相同文本输入");
+};
+$("syncTypeUniqueBtn").onclick = () => {
   const lines = $("syncBroadcastText").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  if (!lines.length) return toast("请每行填写一条要分发的差异化文案", true);
-  const ids = selectedSyncWindowIds(true);
-  try {
-    const res = await api("/synchronizer/broadcast", {
-      method: "POST",
-      body: JSON.stringify({ action: "paste_unique", profile_ids: ids, texts_per_window: lines, selector: $("syncTargetSelector").value.trim() }),
-    });
-    toast(`已向 ${res.ok} 个窗口分发独立文案`, res.failed > 0);
-  } catch (err) { toast(err.message, true); }
+  if (!lines.length) return toast("请每行填写一条指定文本", true);
+  const mode = document.querySelector('input[name="syncTextMode"]:checked')?.value || "sequential";
+  const extra = { texts_per_window: lines, text_mode: mode, ...syncSelectorExtra() };
+  if (mode === "designated") {
+    const idx = Number($("syncDesignatedIndex").value);
+    if (!Number.isInteger(idx) || idx < 1 || idx > lines.length) {
+      return toast(`指定输入的条号须在 1-${lines.length} 之间`, true);
+    }
+    extra.designated_index = idx - 1; // backend is 0-based
+  }
+  syncBroadcast("paste_unique", extra, "完成指定文本输入");
+};
+
+/* 标签页管理 */
+$("syncUnifyTabsBtn").onclick = () => {
+  const master = syncMasterId();
+  if (!master) return toast("请先打开窗口并选择主控", true);
+  syncBroadcast("unify_tabs", { source_profile_id: master }, "统一标签页");
+};
+$("syncCloseOtherTabsBtn").onclick = () =>
+  syncBroadcast("close_other_tabs", {}, "关闭其他标签页");
+$("syncCloseCurrentTabBtn").onclick = () =>
+  syncBroadcast("close_current_tab", {}, "关闭当前标签页");
+$("syncCloseBlankTabsBtn").onclick = () =>
+  syncBroadcast("close_blank_tabs", {}, "关闭空白标签页");
+$("syncOpenUrlsBtn").onclick = () => {
+  const urls = $("syncOpenUrls").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (!urls.length) return toast("请每行填写一个要打开的网址", true);
+  syncBroadcast("open_urls",
+    { urls, first_in_current: $("syncFirstUrlCurrent").checked }, "打开网址");
 };
 
 /* 全局与分组书签预设 */

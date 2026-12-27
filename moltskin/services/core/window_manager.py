@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 from typing import Any, Callable
 
 from . import cdp, config, social_accounts, win32_sync
@@ -354,6 +355,13 @@ def arrange_browser_windows(
     """Position, resize, and raise running browser windows via CDP + native OS activation."""
     if not targets:
         return []
+    # Remember for Ctrl+Alt+Z (one-key arrange) and make sure the global
+    # hotkeys are registered once the user has used window sync at all.
+    synchronizer.remember_arrange(
+        list(targets), layout=layout, screen_x=screen_x, screen_y=screen_y,
+        screen_width=screen_width, screen_height=screen_height,
+        gap=gap, columns=columns)
+    synchronizer.ensure_hotkeys()
     rects = compute_window_bounds(
         len(targets),
         layout=layout,
@@ -514,16 +522,127 @@ class SynchronizerManager:
         self._sync_clicks: bool = True
         self._sync_scroll: bool = True
         self._sync_keyboard: bool = True
+        self._delay_click: Any = False
+        self._delay_input: Any = False
         self._replicated_count: int = 0
         self._last_url: str = ""
         self._last_error: str | None = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._dir_resolver: Callable[[str], Path | None] | None = None
+        # Most recent sync/broadcast/arrange configuration, kept across
+        # stop() so the global hotkeys (Ctrl+Alt+S/R/Z/F/G) can restart
+        # sync, re-arrange, or input random/same text without the panel.
+        self._remembered: dict[str, Any] = {}
+        self._hotkey_error: str | None = None
+
+    # -- remembered configuration / hotkeys --
+    def remember(self, **fields: Any) -> None:
+        with self._lock:
+            for key, value in fields.items():
+                if value is not None and value != "" and value != []:
+                    self._remembered[key] = value
+
+    def remember_arrange(self, targets: list[tuple[str, Path]], **opts: Any) -> None:
+        self.remember(arrange_targets=list(targets), arrange_opts=dict(opts))
+
+    def ensure_hotkeys(self) -> dict[str, Any]:
+        """Register Ctrl+Alt+S/R/Z/F/G (Windows only, failure is recorded,
+        never raised -- e.g. when AdsPower already owns a combo)."""
+        try:
+            return win32_sync.hotkeys.start(self.handle_hotkey)
+        except Exception as exc:  # noqa: BLE001
+            self._hotkey_error = str(exc)
+            return win32_sync.hotkeys.status()
+
+    def _remembered_targets(self) -> list[tuple[str, Path]]:
+        """Windows for hotkey input actions: last broadcast targets, else
+        master+followers resolved through the remembered dir resolver."""
+        with self._lock:
+            remembered = dict(self._remembered)
+        targets = remembered.get("broadcast_targets") or []
+        if targets:
+            return list(targets)
+        resolver = remembered.get("dir_resolver") or self._dir_resolver
+        ids = []
+        if remembered.get("master_id"):
+            ids.append(remembered["master_id"])
+        ids.extend(remembered.get("follower_ids") or [])
+        out: list[tuple[str, Path]] = []
+        if resolver:
+            for pid in ids:
+                pdir = resolver(pid)
+                if pdir is not None:
+                    out.append((pid, pdir))
+        return out
+
+    def handle_hotkey(self, name: str) -> None:
+        """Global hotkey actions; runs on its own thread (see win32_sync)."""
+        try:
+            with self._lock:
+                remembered = dict(self._remembered)
+                active = self._active
+            if name in ("toggle_sync", "restart_sync"):
+                if name == "toggle_sync" and active:
+                    self.stop()
+                    return
+                master_id = remembered.get("master_id") or ""
+                follower_ids = list(remembered.get("follower_ids") or [])
+                resolver = remembered.get("dir_resolver") or self._dir_resolver
+                if not master_id or not follower_ids or resolver is None:
+                    raise ValueError("尚无同步配置：请先在窗口同步里选好主控/被控并启动一次")
+                self.start(
+                    master_id, follower_ids, resolver,
+                    sync_url=remembered.get("sync_url", True),
+                    sync_clicks=remembered.get("sync_clicks", True),
+                    sync_scroll=remembered.get("sync_scroll", True),
+                    sync_keyboard=remembered.get("sync_keyboard", True),
+                    delay_click=remembered.get("delay_click", False),
+                    delay_input=remembered.get("delay_input", False),
+                    text=remembered.get("text", ""),
+                    number_min=remembered.get("number_min"),
+                    number_max=remembered.get("number_max"),
+                )
+            elif name == "arrange":
+                targets = remembered.get("arrange_targets") or self._remembered_targets()
+                if not targets:
+                    raise ValueError("尚无排列配置：请先排列一次窗口或启动同步")
+                arrange_browser_windows(list(targets), **(remembered.get("arrange_opts") or {}))
+            elif name == "random_number":
+                targets = self._remembered_targets()
+                if not targets:
+                    raise ValueError("尚无目标窗口：请先启动同步或执行一次群控输入")
+                broadcast_action(
+                    targets, action="random_number",
+                    number_min=remembered.get("number_min"),
+                    number_max=remembered.get("number_max"),
+                    delay_input=remembered.get("delay_input", False),
+                    selector=remembered.get("selector", ""),
+                )
+            elif name == "paste_same":
+                targets = self._remembered_targets()
+                text = remembered.get("text") or ""
+                if not targets:
+                    raise ValueError("尚无目标窗口：请先启动同步或执行一次群控输入")
+                if not text:
+                    raise ValueError("尚无相同文本：请先在群控里输入一次相同文本")
+                broadcast_action(
+                    targets, action="paste_same", text=text,
+                    delay_input=remembered.get("delay_input", False),
+                    selector=remembered.get("selector", ""),
+                )
+            else:
+                raise ValueError(f"未知热键动作：{name}")
+            self._hotkey_error = None
+        except Exception as exc:  # noqa: BLE001
+            self._hotkey_error = f"热键 {name} 执行失败：{exc}"
+            with self._lock:
+                self._last_error = self._hotkey_error
 
     def status(self) -> dict[str, Any]:
         with self._lock:
-            return {
+            remembered = dict(self._remembered)
+            base = {
                 "active": self._active,
                 "master_profile_id": self._master_id,
                 "follower_profile_ids": list(self._follower_ids),
@@ -531,11 +650,27 @@ class SynchronizerManager:
                 "sync_clicks": self._sync_clicks,
                 "sync_scroll": self._sync_scroll,
                 "sync_keyboard": self._sync_keyboard,
+                "delay_click": self._delay_click,
+                "delay_input": self._delay_input,
                 "replicated_events": self._replicated_count + win32_sync.engine.replicated,
+                # Back-compat boolean; full diagnostics in "win32".
                 "win32_sync": win32_sync.engine.active,
+                "win32": win32_sync.engine.status(),
+                "hotkeys": win32_sync.hotkeys.status(),
+                "hotkey_error": self._hotkey_error,
+                "remembered": {
+                    "master_profile_id": remembered.get("master_id", ""),
+                    "follower_profile_ids": list(remembered.get("follower_ids") or []),
+                    "has_text": bool(remembered.get("text")),
+                    "number_min": remembered.get("number_min"),
+                    "number_max": remembered.get("number_max"),
+                    "delay_click": remembered.get("delay_click", False),
+                    "delay_input": remembered.get("delay_input", False),
+                },
                 "last_url": self._last_url,
                 "last_error": self._last_error,
             }
+        return base
 
     def start(
         self,
@@ -547,11 +682,24 @@ class SynchronizerManager:
         sync_clicks: bool = True,
         sync_scroll: bool = True,
         sync_keyboard: bool = True,
+        delay_click: Any = False,
+        delay_input: Any = False,
+        text: str = "",
+        number_min: Any = None,
+        number_max: Any = None,
     ) -> dict[str, Any]:
         clean_followers = [fid for fid in dict.fromkeys(follower_ids) if fid and fid != master_id]
         if not master_id or not clean_followers:
             raise ValueError("开启同步器需要指定 1 个主控窗口和至少 1 个被控窗口")
         self.stop()
+        self.remember(
+            master_id=master_id, follower_ids=clean_followers,
+            dir_resolver=dir_resolver, sync_url=sync_url,
+            sync_clicks=sync_clicks, sync_scroll=sync_scroll,
+            sync_keyboard=sync_keyboard, delay_click=delay_click,
+            delay_input=delay_input, text=text,
+            number_min=number_min, number_max=number_max)
+        self.ensure_hotkeys()
         with self._lock:
             self._active = True
             self._master_id = master_id
@@ -560,6 +708,8 @@ class SynchronizerManager:
             self._sync_clicks = sync_clicks
             self._sync_scroll = sync_scroll
             self._sync_keyboard = sync_keyboard
+            self._delay_click = delay_click
+            self._delay_input = delay_input
             self._replicated_count = 0
             self._last_url = ""
             self._last_error = None
@@ -570,6 +720,10 @@ class SynchronizerManager:
         # Whole-window input sync (tab strip / toolbar / menus / address
         # bar): Win32 hooks replay master input to followers. CDP page
         # sync then only carries committed IME text (fill events).
+        # engine.start() now waits for hook installation to be confirmed;
+        # if it fails, engine.active stays False and _loop automatically
+        # falls back to CDP click/scroll/url sync (v1.0.23 went dark
+        # because a dead hook still reported active).
         master_dir = dir_resolver(master_id)
         master_pid = _read_profile_pid(master_dir) if master_dir else None
         follower_pids = []
@@ -578,8 +732,20 @@ class SynchronizerManager:
             pid = _read_profile_pid(fdir) if fdir else None
             if pid:
                 follower_pids.append(pid)
-        if master_pid and follower_pids:
-            win32_sync.engine.start(master_pid, follower_pids)
+        win32_error: str | None = None
+        if sys.platform == "win32":
+            if master_pid and follower_pids:
+                if not win32_sync.engine.start(
+                        master_pid, follower_pids,
+                        delay_click=delay_click, delay_input=delay_input,
+                        sync_clicks=sync_clicks, sync_scroll=sync_scroll,
+                        sync_keyboard=sync_keyboard):
+                    win32_error = win32_sync.engine.error or "Win32 同步钩子安装失败"
+            else:
+                win32_error = "未找到主控/被控窗口进程 PID，Win32 全窗口同步未启用"
+        if win32_error:
+            with self._lock:
+                self._last_error = f"{win32_error}，已回退 CDP 页面同步（标签栏/工具栏/菜单不同步）"
         return self.status()
 
     def stop(self) -> dict[str, Any]:
@@ -590,8 +756,9 @@ class SynchronizerManager:
             th = self._thread
             self._thread = None
         ev.set()
-        if th is not None and th.is_alive():
+        if th is not None and th.is_alive() and th is not threading.current_thread():
             th.join(timeout=1.5)
+        # Remembered config intentionally survives stop() for hotkeys.
         return self.status()
 
     def _poll_master_isolated(self, master_dir: Path) -> dict[str, Any] | None:
@@ -610,6 +777,16 @@ class SynchronizerManager:
 
     def _apply_event_to_follower(self, follower_dir: Path, ev: dict[str, Any]) -> None:
         kind = ev.get("type")
+        # Delay options also apply on the CDP fallback path (workers run
+        # per follower in parallel, so each window gets its own jitter).
+        if kind in ("click", "contextmenu"):
+            delay = win32_sync.delay_seconds(self._delay_click, kind="click")
+        elif kind in ("fill", "key"):
+            delay = win32_sync.delay_seconds(self._delay_input, kind="input")
+        else:
+            delay = 0.0
+        if delay:
+            time.sleep(delay)
         if kind == "url":
             url = str(ev.get("url") or "")
             if url.startswith(("http://", "https://")):
@@ -732,6 +909,46 @@ class SynchronizerManager:
                 self._replicated_count += len(batch)
 
 
+def _user_pages(pdir: Path) -> list[dict[str, Any]]:
+    """Tab pages excluding the panel/workbench tab (never closed/unified)."""
+    return [
+        p for p in cdp.list_pages(pdir)
+        if p.get("target_id") and "/workbench/" not in str(p.get("url") or "")
+    ]
+
+
+def _current_page_id(pdir: Path, pages: list[dict[str, Any]]) -> str:
+    """Best-effort active tab id.
+
+    CDP Target infos carry no active flag, so ask each page for its
+    visibilityState (the active tab is "visible", background tabs are
+    "hidden"). Falls back to the first non-blank/non-internal page,
+    matching resolve_page_target's preference.
+    """
+    if not pages:
+        return ""
+    if len(pages) == 1:
+        return str(pages[0]["target_id"])
+    try:
+        with cdp.CDPBrowserSession(pdir, timeout=4.0) as session:
+            for page in pages:
+                try:
+                    sid, _ = session.attach_page(str(page["target_id"]))
+                    state = session.eval_isolated(
+                        sid, "document.visibilityState + '|' + document.hasFocus()")
+                except Exception:  # noqa: BLE001
+                    continue
+                if str(state or "").startswith("visible"):
+                    return str(page["target_id"])
+    except Exception:  # noqa: BLE001
+        pass
+    for page in pages:
+        url = str(page.get("url") or "")
+        if url and not win32_sync.is_blank_url(url) and not url.startswith("chrome://"):
+            return str(page["target_id"])
+    return str(pages[0]["target_id"])
+
+
 def broadcast_action(
     targets: list[tuple[str, Path]],
     *,
@@ -744,17 +961,79 @@ def broadcast_action(
     clear: bool = False,
     submit: bool = False,
     speed: float = 1.3,
+    urls: Any = None,
+    first_in_current: bool = False,
+    number_min: Any = None,
+    number_max: Any = None,
+    delay_click: Any = False,
+    delay_input: Any = False,
+    source_profile_id: str = "",
+    source_target: tuple[str, Path] | None = None,
+    text_mode: str = "",
+    designated_index: int | None = None,
 ) -> list[dict[str, Any]]:
     """Execute a synchronized broadcast action across multiple running windows concurrently.
 
     Actions:
     - `navigate`: Open `url` in all selected windows.
-    - `paste_same`: Human-type identical `text` into all selected windows.
-    - `paste_unique`: Distribute `texts_per_window[i]` (one distinct line/caption per window!) via humanized typing.
+    - `open_urls`: Open `urls` (list or multi-line string); with
+      `first_in_current` the first URL replaces the current tab and the
+      rest open as new tabs, otherwise all open as new tabs.
+    - `paste_same` / `paste_unique`: Human-type text into all windows.
+      With `texts_per_window` + `text_mode` the line per window is
+      sequential / random / designated (see win32_sync.choose_text;
+      designated_index is a 0-based line index for every window, or
+      per-window sequential when omitted).
+    - `clear_text`: Clear the focused input (or `selector` if given).
+    - `paste_clipboard`: Type the local Windows clipboard text.
+    - `random_number`: Type a random integer in [number_min, number_max].
+    - `unify_tabs`: Open the source window's tabs (source_profile_id /
+      source_target) in every other window; extra tabs are kept
+      (AdsPower semantics: unify opens what is missing, closes nothing).
+    - `close_other_tabs` / `close_current_tab` / `close_blank_tabs`.
     - `scroll`: Momentum-scroll all selected windows by `delta_y`.
+
+    `delay_click` / `delay_input` add a per-window random small delay
+    before click-like / input-like actions (bool, ms, or seconds).
     """
     if not targets:
         return []
+    action = (action or "").strip().lower()
+    # Remember for Ctrl+Alt+F/G and hotkey target resolution. Only
+    # non-empty fields overwrite, so a random_number broadcast does not
+    # erase the remembered same-text and vice versa.
+    synchronizer.remember(
+        broadcast_targets=list(targets), text=text,
+        texts_per_window=list(texts_per_window or []),
+        number_min=number_min, number_max=number_max,
+        delay_click=delay_click, delay_input=delay_input, selector=selector)
+    synchronizer.ensure_hotkeys()
+
+    clipboard_text: str | None = None
+    clipboard_error: str | None = None
+    if action == "paste_clipboard":
+        try:
+            clipboard_text = win32_sync.read_clipboard_text()
+        except Exception as exc:  # noqa: BLE001
+            clipboard_error = str(exc)
+
+    source_urls: list[str] | None = None
+    source_error: str | None = None
+    if action == "unify_tabs":
+        src = source_target
+        if src is None and source_profile_id:
+            src = next((t for t in targets if t[0] == source_profile_id), None)
+        if src is None:
+            source_error = "统一标签页需要指定来源窗口（source_profile_id）"
+        else:
+            try:
+                source_urls = [
+                    str(p.get("url") or "") for p in _user_pages(src[1])
+                    if str(p.get("url") or "")
+                    and not win32_sync.is_blank_url(str(p.get("url") or ""))
+                ]
+            except Exception as exc:  # noqa: BLE001
+                source_error = f"读取来源窗口标签页失败：{exc}"
 
     def _paste_multi_tab_aware(pdir: Path, content: str) -> dict[str, Any]:
         try:
@@ -789,22 +1068,137 @@ def broadcast_action(
                         raise
             raise last_err
 
+    def _typed(pid: str, pdir: Path, content: str) -> dict[str, Any]:
+        if not content:
+            return {"profile_id": pid, "ok": False, "error": "未分配对应文本"}
+        res = _paste_multi_tab_aware(pdir, content)
+        return {"profile_id": pid, "ok": True,
+                "typed": res.get("length", len(content)), "preview": content[:32]}
+
+    def _close_pages(pid: str, pdir: Path, pages: list[dict[str, Any]],
+                     keep_id: str = "") -> dict[str, Any]:
+        closed = []
+        for page in pages:
+            tid = str(page["target_id"])
+            if tid == keep_id:
+                continue
+            cdp.close_page(pdir, tid)
+            closed.append(tid)
+        return {"profile_id": pid, "ok": True, "closed": len(closed),
+                "closed_target_ids": closed, "kept_target_id": keep_id}
+
     def _worker(idx_item: tuple[int, tuple[str, Path]]) -> dict[str, Any]:
         idx, (pid, pdir) = idx_item
         try:
+            input_actions = {"paste_same", "paste_unique", "clear_text",
+                             "paste_clipboard", "random_number"}
+            delay = win32_sync.delay_seconds(
+                delay_input if action in input_actions else delay_click,
+                kind="input" if action in input_actions else "click")
+            if delay:
+                time.sleep(delay)
             if action == "navigate":
-                res = cdp.navigate(pdir, url, wait_until="domcontentloaded", timeout=20.0)
+                res = cdp.navigate(pdir, win32_sync.normalize_url(url),
+                                   wait_until="domcontentloaded", timeout=20.0)
                 return {"profile_id": pid, "ok": True, "url": res.get("url")}
-            if action == "paste_same":
-                res = _paste_multi_tab_aware(pdir, text)
-                return {"profile_id": pid, "ok": True, "typed": res.get("length", len(text))}
-            if action == "paste_unique":
-                lines = texts_per_window or []
-                chosen = lines[idx % len(lines)] if lines else ""
-                if not chosen:
-                    return {"profile_id": pid, "ok": False, "error": "未分配对应文本"}
-                res = _paste_multi_tab_aware(pdir, chosen)
-                return {"profile_id": pid, "ok": True, "typed": res.get("length", len(chosen)), "preview": chosen[:32]}
+            if action == "open_urls":
+                url_list = win32_sync.parse_urls(urls, url)
+                if not url_list:
+                    return {"profile_id": pid, "ok": False, "error": "请填写至少一个网址"}
+                opened: list[str] = []
+                rest = url_list
+                if first_in_current:
+                    pages = _user_pages(pdir)
+                    current_id = _current_page_id(pdir, pages)
+                    cdp.navigate(pdir, url_list[0], target_id=current_id,
+                                 wait_until="domcontentloaded", timeout=20.0)
+                    opened.append(url_list[0])
+                    rest = url_list[1:]
+                for i, one in enumerate(rest):
+                    # First new tab foreground when nothing was opened in
+                    # the current tab; the rest background so windows do
+                    # not flicker through every tab.
+                    cdp.new_page(pdir, one, background=bool(first_in_current or i > 0))
+                    opened.append(one)
+                return {"profile_id": pid, "ok": True, "opened": opened,
+                        "count": len(opened)}
+            if action in ("paste_same", "paste_unique"):
+                lines = [s for s in (texts_per_window or []) if str(s).strip()]
+                if action == "paste_unique" or (text_mode and lines):
+                    mode = text_mode or "sequential"
+                    chosen = win32_sync.choose_text(
+                        lines, mode=mode, index=idx,
+                        designated_index=designated_index)
+                    return _typed(pid, pdir, chosen)
+                return _typed(pid, pdir, text)
+            if action == "clear_text":
+                if selector:
+                    cdp.fill(pdir, selector, "", clear=True,
+                             humanize_input=True, speed=speed)
+                else:
+                    # Focused element: select-all + delete as trusted keys.
+                    cdp.press_key(pdir, "Control+A", humanize_input=True, speed=speed)
+                    cdp.press_key(pdir, "Backspace", humanize_input=True, speed=speed)
+                return {"profile_id": pid, "ok": True, "cleared": True}
+            if action == "paste_clipboard":
+                if clipboard_error:
+                    return {"profile_id": pid, "ok": False, "error": clipboard_error}
+                return _typed(pid, pdir, clipboard_text or "")
+            if action == "random_number":
+                return _typed(pid, pdir,
+                              win32_sync.random_number_text(number_min, number_max))
+            if action == "unify_tabs":
+                if source_error:
+                    return {"profile_id": pid, "ok": False, "error": source_error}
+                if source_profile_id and pid == source_profile_id:
+                    return {"profile_id": pid, "ok": True, "source": True,
+                            "opened": [], "count": 0}
+                pages = _user_pages(pdir)
+                existing = [str(p.get("url") or "") for p in pages]
+                missing = win32_sync.missing_urls(source_urls or [], existing)
+                blank_pages = [p for p in pages
+                               if win32_sync.is_blank_url(str(p.get("url") or ""))]
+                opened = []
+                for one in missing:
+                    if blank_pages:
+                        # Reuse a blank tab instead of piling up new ones.
+                        blank = blank_pages.pop(0)
+                        cdp.navigate(pdir, one, target_id=str(blank["target_id"]),
+                                     wait_until="domcontentloaded", timeout=20.0)
+                    else:
+                        cdp.new_page(pdir, one, background=True)
+                    opened.append(one)
+                return {"profile_id": pid, "ok": True, "opened": opened,
+                        "count": len(opened),
+                        "kept_extra": max(0, len(pages) - len(blank_pages))}
+            if action == "close_other_tabs":
+                pages = _user_pages(pdir)
+                if len(pages) <= 1:
+                    return {"profile_id": pid, "ok": True, "closed": 0,
+                            "kept_target_id": str(pages[0]["target_id"]) if pages else ""}
+                return _close_pages(pid, pdir, pages,
+                                    keep_id=_current_page_id(pdir, pages))
+            if action == "close_current_tab":
+                pages = _user_pages(pdir)
+                if not pages:
+                    return {"profile_id": pid, "ok": False, "error": "没有可关闭的标签页"}
+                current_id = _current_page_id(pdir, pages)
+                kept_window = False
+                if len(pages) == 1:
+                    # Closing the last tab would close the whole window;
+                    # open a blank tab first so the window survives.
+                    cdp.new_page(pdir, "about:blank", background=True)
+                    kept_window = True
+                cdp.close_page(pdir, current_id)
+                return {"profile_id": pid, "ok": True, "closed": 1,
+                        "closed_target_ids": [current_id], "kept_window": kept_window}
+            if action == "close_blank_tabs":
+                pages = _user_pages(pdir)
+                blanks = [p for p in pages
+                          if win32_sync.is_blank_url(str(p.get("url") or ""))]
+                if blanks and len(blanks) == len(pages):
+                    blanks = blanks[1:]  # keep one tab so the window survives
+                return _close_pages(pid, pdir, blanks)
             if action == "scroll":
                 res = cdp.scroll(pdir, delta_y=delta_y, humanize_input=True, speed=speed)
                 return {"profile_id": pid, "ok": True, "scroll_y": res.get("scroll_y")}

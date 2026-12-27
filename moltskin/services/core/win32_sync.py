@@ -13,15 +13,50 @@ drag, hover (submenu expansion) and keyboard shortcuts.
 IME composition keys (VK_PROCESSKEY) are never forwarded, so pinyin /
 candidate selection does not leak to followers; committed text in page
 inputs is synced by the CDP fill path in window_manager.
+
+v1.0.23 post-mortem (why followers did not react at all):
+1. Most ctypes functions had no argtypes/restype. On 64-bit Windows the
+   default ``c_int`` restype truncated ``GetModuleHandleW``'s HMODULE,
+   so ``SetWindowsHookExW`` received a garbage ``hMod`` and the hooks
+   most likely never installed. Every user32/kernel32 function used
+   here now gets a full signature (HWND/HANDLE/HMODULE = ``c_void_p``)
+   via :func:`_configure_dlls`, and the DLLs are loaded with
+   ``use_last_error=True`` so failures carry a real ``GetLastError``.
+2. ``engine.active`` only looked at ``master_pid``: a failed hook still
+   reported active, so window_manager suppressed its CDP click/scroll
+   fallback and the whole line was dead with no diagnostics. ``start``
+   now waits for the hook thread to confirm installation; on failure
+   ``hook_ok``/``active`` are False, ``error`` names the Win32 error,
+   and the CDP fallback in window_manager takes over again.
+3. ``_master_hwnd`` started at 0 and was only refreshed when the first
+   event was replayed, so the first real click's root window compared
+   ``!= 0`` and was misclassified as a menu popup (replayed into a
+   non-existent follower popup, i.e. dropped). The master HWND is now
+   resolved before the hooks install, refreshed periodically even when
+   idle, and menu detection additionally requires a popup window class.
+
+Inactive-window clicks: a real click on an inactive Chrome window can
+be eaten by WM_MOUSEACTIVATE handling (MA_ACTIVATEANDEAT). We replay
+with PostMessage, which bypasses that path, but Chrome still needs to
+believe the follower is active/focused for tab/toolbar clicks and for
+keyboard input to land in the right view. Before a button-down (and
+before the first key-down) we therefore *post* WM_MOUSEACTIVATE /
+WM_ACTIVATE / WM_SETFOCUS notifications to the follower. We deliberately
+do NOT call SetForegroundWindow: that would steal foreground focus from
+the master on every click, break the user's typing and flicker; the
+posted notifications only flip Chrome's internal active/focus state.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 import queue
+import random
+import re
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 # --- pure helpers (unit-tested on any platform) -------------------------
 
@@ -35,12 +70,28 @@ WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 WM_CHAR = 0x0102
 WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0104, 0x0105
 WM_CONTEXTMENU = 0x007B
+WM_MOUSEACTIVATE = 0x0021
+WM_ACTIVATE = 0x0006
+WM_SETFOCUS = 0x0007
+WM_HOTKEY = 0x0312
+WM_QUIT = 0x0012
+WA_ACTIVE = 1
+HTCLIENT = 1
 
 BUTTON_MSGS = {
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 }
+BUTTON_DOWN_MSGS = {WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN}
 VK_PROCESSKEY = 0xE5
+
+# MK_* wParam flags for mouse messages.
+_MK_BY_MSG = {
+    WM_LBUTTONDOWN: 0x0001, WM_LBUTTONUP: 0x0000,
+    WM_RBUTTONDOWN: 0x0002, WM_RBUTTONUP: 0x0000,
+    WM_MBUTTONDOWN: 0x0010, WM_MBUTTONUP: 0x0000,
+}
+_MK_BUTTON_BITS = 0x0001 | 0x0002 | 0x0010 | 0x0020 | 0x0040
 
 
 def scale_coord(v: int, master_size: int, slave_size: int) -> int:
@@ -55,6 +106,30 @@ def pack_xy(x: int, y: int) -> int:
 
 def wheel_wparam(delta: int, mk_flags: int) -> int:
     return ((delta & 0xFFFF) << 16) | (mk_flags & 0xFFFF)
+
+
+def mk_for_msg(msg: int, mk_flags: int, xbutton: int = 0) -> int:
+    """wParam for a mouse message.
+
+    GetAsyncKeyState inside the low-level hook does not reliably include
+    the button that is going down yet, so force the MK_* bit from the
+    message itself (drag moves keep whatever the hook sampled). XBUTTON
+    messages carry XBUTTON1/2 in the high word.
+    """
+    mk = int(mk_flags) & 0xFFFF
+    if msg in _MK_BY_MSG:
+        bit = {WM_LBUTTONDOWN: 0x0001, WM_LBUTTONUP: 0x0001,
+               WM_RBUTTONDOWN: 0x0002, WM_RBUTTONUP: 0x0002,
+               WM_MBUTTONDOWN: 0x0010, WM_MBUTTONUP: 0x0010}[msg]
+        if msg in BUTTON_DOWN_MSGS:
+            mk |= bit
+        else:
+            mk &= ~bit
+    if msg in (WM_XBUTTONDOWN, WM_XBUTTONUP):
+        if msg == WM_XBUTTONDOWN:
+            mk |= 0x0020 if xbutton == 1 else 0x0040
+        return ((int(xbutton) & 0xFFFF) << 16) | mk
+    return mk
 
 
 def key_lparam(scan: int, extended: bool, down: bool) -> int:
@@ -103,7 +178,438 @@ def window_score(visible: bool, iconic: bool, toolwindow: bool, owned: bool,
     return base + (500_000_000 if main_class else 0) + min(w * h, 100_000_000)
 
 
+def is_popup_class(cls: str) -> bool:
+    """Chrome menu/popup window classes (main window is Chrome_WidgetWin_1)."""
+    cls = cls or ""
+    return cls == "#32768" or (cls.startswith("Chrome_WidgetWin_") and not cls.endswith("_1"))
+
+
+def delay_seconds(option: Any, *, kind: str = "click", rng: Any = None) -> float:
+    """Random small delay for delay_click / delay_input options.
+
+    Accepts the shapes the frontend may send: ``False``/``None``/0 = off,
+    ``True`` = built-in random range, a number > 5 = milliseconds,
+    a number in (0, 5] = seconds (jittered +/-30%). Capped at 2s so a
+    bad value can never stall the replay queue.
+    """
+    if not option:
+        return 0.0
+    rand = rng or random
+    if option is True:
+        lo, hi = (0.03, 0.18) if kind == "click" else (0.02, 0.12)
+        return rand.uniform(lo, hi)
+    try:
+        value = float(option)
+    except (TypeError, ValueError):
+        return 0.0
+    if value <= 0:
+        return 0.0
+    seconds = value / 1000.0 if value > 5 else value
+    seconds = min(seconds, 2.0)
+    return min(2.0, seconds * rand.uniform(0.7, 1.3))
+
+
+def choose_text(
+    lines: list[str],
+    *,
+    mode: str = "",
+    index: int = 0,
+    designated_index: int | None = None,
+    rng: Any = None,
+) -> str:
+    """Pick the text for window ``index`` under a text_mode.
+
+    - ``sequential`` (default for paste_unique): line ``index`` (wraps).
+    - ``random``: a random line per window.
+    - ``designated``: ``designated_index`` is a 0-based line index sent
+      by the frontend and applied to *every* window (wraps modulo the
+      line count); when it is None each window falls back to its own
+      sequential line, i.e. window i gets line i.
+    """
+    clean = [str(s) for s in (lines or []) if str(s).strip()]
+    if not clean:
+        return ""
+    mode = (mode or "").strip().lower()
+    if mode == "random":
+        return (rng or random).choice(clean)
+    if mode == "designated" and designated_index is not None:
+        return clean[int(designated_index) % len(clean)]
+    return clean[int(index) % len(clean)]
+
+
+def random_number_text(number_min: Any, number_max: Any, rng: Any = None) -> str:
+    lo = int(number_min) if number_min is not None else 0
+    hi = int(number_max) if number_max is not None else 999999
+    if hi < lo:
+        lo, hi = hi, lo
+    return str((rng or random).randint(lo, hi))
+
+
+def normalize_url(raw: str) -> str:
+    url = str(raw or "").strip()
+    if not url:
+        return ""
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url) or url.startswith(
+        ("about:", "chrome://", "data:", "file:")
+    ):
+        return url
+    host = url.split("/", 1)[0]
+    if host.startswith(("localhost", "127.0.0.1")):
+        return "http://" + url
+    return "https://" + url
+
+
+def parse_urls(urls: Any, fallback_url: str = "") -> list[str]:
+    """Accept a list, a multi-line string, or a single url field."""
+    items: list[str] = []
+    if isinstance(urls, (list, tuple)):
+        for item in urls:
+            items.extend(str(item).splitlines())
+    elif isinstance(urls, str):
+        items.extend(urls.splitlines())
+    if not any(s.strip() for s in items) and fallback_url:
+        items = [fallback_url]
+    out = []
+    for item in items:
+        url = normalize_url(item)
+        if url:
+            out.append(url)
+    return out
+
+
+def is_blank_url(url: str) -> bool:
+    u = (url or "").strip().lower()
+    return u in ("", "about:blank", "chrome://newtab/", "chrome://newtab",
+                 "chrome://new-tab-page/", "chrome://new-tab-page")
+
+
+def missing_urls(source_urls: list[str], existing_urls: list[str]) -> list[str]:
+    """Multiset difference: source tabs not yet open (duplicates kept)."""
+    have = Counter(existing_urls)
+    missing = []
+    for url in source_urls:
+        if have.get(url, 0) > 0:
+            have[url] -= 1
+        else:
+            missing.append(url)
+    return missing
+
+
+# --- ctypes signatures ---------------------------------------------------
+#
+# Every function gets argtypes + restype. HWND/HANDLE/HMODULE/HHOOK are
+# pointer-sized (c_void_p); leaving the default c_int restype truncates
+# them on 64-bit Windows, which is what killed v1.0.23.
+
+def _configure_dlls(user32: Any, kernel32: Any, hookproc_type: Any = None,
+                    enumproc_type: Any = None) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    vp = ctypes.c_void_p
+    hookproc_type = hookproc_type or vp
+    enumproc_type = enumproc_type or vp
+    sigs_u: dict[str, tuple[list, Any]] = {
+        "SetWindowsHookExW": ([ctypes.c_int, hookproc_type, vp, ctypes.c_uint], vp),
+        "UnhookWindowsHookEx": ([vp], ctypes.c_bool),
+        "CallNextHookEx": ([vp, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t],
+                           ctypes.c_ssize_t),
+        "GetMessageW": ([ctypes.POINTER(wintypes.MSG), vp, ctypes.c_uint, ctypes.c_uint],
+                        ctypes.c_int),
+        "TranslateMessage": ([ctypes.POINTER(wintypes.MSG)], ctypes.c_bool),
+        "DispatchMessageW": ([ctypes.POINTER(wintypes.MSG)], ctypes.c_ssize_t),
+        "PostMessageW": ([vp, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t],
+                         ctypes.c_bool),
+        "SendMessageW": ([vp, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t],
+                         ctypes.c_ssize_t),
+        "SendMessageTimeoutW": (
+            [vp, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t, ctypes.c_uint,
+             ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t)], ctypes.c_ssize_t),
+        "PostThreadMessageW": ([ctypes.c_uint, ctypes.c_uint, ctypes.c_size_t,
+                                ctypes.c_ssize_t], ctypes.c_bool),
+        "GetForegroundWindow": ([], vp),
+        "WindowFromPoint": ([wintypes.POINT], vp),
+        "GetAncestor": ([vp, ctypes.c_uint], vp),
+        "GetWindowThreadProcessId": ([vp, ctypes.POINTER(ctypes.c_ulong)], ctypes.c_uint),
+        "GetAsyncKeyState": ([ctypes.c_int], ctypes.c_short),
+        "GetKeyState": ([ctypes.c_int], ctypes.c_short),
+        "GetWindowRect": ([vp, ctypes.POINTER(wintypes.RECT)], ctypes.c_bool),
+        "GetClientRect": ([vp, ctypes.POINTER(wintypes.RECT)], ctypes.c_bool),
+        "ScreenToClient": ([vp, ctypes.POINTER(wintypes.POINT)], ctypes.c_bool),
+        "ClientToScreen": ([vp, ctypes.POINTER(wintypes.POINT)], ctypes.c_bool),
+        "EnumWindows": ([enumproc_type, ctypes.c_ssize_t], ctypes.c_bool),
+        "GetClassNameW": ([vp, ctypes.c_wchar_p, ctypes.c_int], ctypes.c_int),
+        "GetWindowTextW": ([vp, ctypes.c_wchar_p, ctypes.c_int], ctypes.c_int),
+        "IsWindow": ([vp], ctypes.c_bool),
+        "IsWindowVisible": ([vp], ctypes.c_bool),
+        "IsIconic": ([vp], ctypes.c_bool),
+        "GetWindow": ([vp, ctypes.c_uint], vp),
+        "GetWindowLongPtrW": ([vp, ctypes.c_int], ctypes.c_ssize_t),
+        "RegisterHotKey": ([vp, ctypes.c_int, ctypes.c_uint, ctypes.c_uint], ctypes.c_bool),
+        "UnregisterHotKey": ([vp, ctypes.c_int], ctypes.c_bool),
+        "SetForegroundWindow": ([vp], ctypes.c_bool),
+        "BringWindowToTop": ([vp], ctypes.c_bool),
+        "ShowWindow": ([vp, ctypes.c_int], ctypes.c_bool),
+        "OpenClipboard": ([vp], ctypes.c_bool),
+        "CloseClipboard": ([], ctypes.c_bool),
+        "GetClipboardData": ([ctypes.c_uint], vp),
+        "IsClipboardFormatAvailable": ([ctypes.c_uint], ctypes.c_bool),
+    }
+    # WINDOWPLACEMENT is defined in the engine section; resolve lazily so
+    # this helper stays importable/testable with fake DLL objects.
+    sigs_u["GetWindowPlacement"] = ([vp, ctypes.POINTER(_WINDOWPLACEMENT)], ctypes.c_bool)
+    for name, (argtypes, restype) in sigs_u.items():
+        fn = getattr(user32, name)
+        fn.argtypes = argtypes
+        fn.restype = restype
+    sigs_k: dict[str, tuple[list, Any]] = {
+        "GetModuleHandleW": ([ctypes.c_wchar_p], vp),
+        "GetCurrentThreadId": ([], ctypes.c_uint),
+        "GetLastError": ([], ctypes.c_uint),
+        "GlobalLock": ([vp], vp),
+        "GlobalUnlock": ([vp], ctypes.c_bool),
+        "GlobalSize": ([vp], ctypes.c_size_t),
+    }
+    for name, (argtypes, restype) in sigs_k.items():
+        fn = getattr(kernel32, name)
+        fn.argtypes = argtypes
+        fn.restype = restype
+
+
+_DLL_CACHE: tuple | None = None
+
+
+def _load_dlls():
+    """Load user32/kernel32 with use_last_error + full signatures.
+
+    Cached: the HOOKPROC/ENUMPROC ctypes types must be identical objects
+    to the ones in argtypes, and re-creating WinDLL wrappers on every
+    window refresh would churn signature objects for no benefit.
+    """
+    global _DLL_CACHE
+    if _DLL_CACHE is not None:
+        return _DLL_CACHE
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    hookproc = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int,
+                                  ctypes.c_size_t, ctypes.c_ssize_t)
+    enumproc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_ssize_t)
+    _configure_dlls(user32, kernel32, hookproc, enumproc)
+    _DLL_CACHE = (user32, kernel32, ctypes, wintypes, hookproc, enumproc)
+    return _DLL_CACHE
+
+
+def _last_error(kernel32: Any = None) -> int:
+    import ctypes
+    err = int(ctypes.get_last_error() or 0)
+    if not err and kernel32 is not None:
+        try:
+            err = int(kernel32.GetLastError() or 0)
+        except Exception:  # noqa: BLE001
+            err = 0
+    return err
+
+
+def read_clipboard_text() -> str:
+    """Read CF_UNICODETEXT from the local Windows clipboard.
+
+    Raises RuntimeError with a human-readable reason (non-Windows,
+    clipboard busy, no text format, empty) so broadcast can report it
+    per window instead of crashing.
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("剪贴板仿真输入仅支持 Windows（当前系统无法读取本机剪贴板）")
+    user32, kernel32, ctypes, _wintypes, _hp, _ep = _load_dlls()
+    cf_unicodetext = 13
+    if not user32.IsClipboardFormatAvailable(cf_unicodetext):
+        raise RuntimeError("本机剪贴板里没有文本（请先复制一段文字）")
+    opened = False
+    for _ in range(5):  # clipboard may be briefly held by another app
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.05)
+    if not opened:
+        raise RuntimeError(f"打开剪贴板失败（GetLastError={_last_error(kernel32)}，可能被其他程序占用）")
+    try:
+        handle = user32.GetClipboardData(cf_unicodetext)
+        if not handle:
+            raise RuntimeError(f"读取剪贴板失败（GetLastError={_last_error(kernel32)}）")
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            raise RuntimeError(f"锁定剪贴板数据失败（GetLastError={_last_error(kernel32)}）")
+        try:
+            text = ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+    if not text:
+        raise RuntimeError("本机剪贴板文本为空")
+    return text
+
+
+# --- global hotkeys -------------------------------------------------------
+#
+# Ctrl+Alt+S toggle sync, Ctrl+Alt+R restart sync, Ctrl+Alt+Z arrange,
+# Ctrl+Alt+F random-number input, Ctrl+Alt+G same-text input (AdsPower
+# bindings). Registration can fail when AdsPower (or anything else)
+# already owns a combo: that is recorded per hotkey, never fatal.
+
+MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
+HOTKEY_DEFS: list[dict[str, Any]] = [
+    {"id": 0xEB01, "name": "toggle_sync", "combo": "Ctrl+Alt+S", "vk": 0x53},
+    {"id": 0xEB02, "name": "restart_sync", "combo": "Ctrl+Alt+R", "vk": 0x52},
+    {"id": 0xEB03, "name": "arrange", "combo": "Ctrl+Alt+Z", "vk": 0x5A},
+    {"id": 0xEB04, "name": "random_number", "combo": "Ctrl+Alt+F", "vk": 0x46},
+    {"id": 0xEB05, "name": "paste_same", "combo": "Ctrl+Alt+G", "vk": 0x47},
+]
+
+
+class HotkeyManager:
+    """RegisterHotKey message loop; dispatches names to a handler."""
+
+    def __init__(self) -> None:
+        self._handler: Callable[[str], None] | None = None
+        self._thread: threading.Thread | None = None
+        self._tid = 0
+        self._ready = threading.Event()
+        self._registered: dict[str, bool] = {}
+        self._errors: dict[str, str] = {}
+        self.last_action: str | None = None
+        self.last_error: str | None = None
+        self._last_attempt = 0.0
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "supported": sys.platform == "win32",
+            "running": self.running,
+            "bindings": [
+                {
+                    "name": d["name"],
+                    "combo": d["combo"],
+                    "registered": bool(self._registered.get(d["name"])),
+                    "error": self._errors.get(d["name"]),
+                }
+                for d in HOTKEY_DEFS
+            ],
+            "registered": [d["combo"] for d in HOTKEY_DEFS if self._registered.get(d["name"])],
+            "failed": {d["combo"]: self._errors[d["name"]]
+                       for d in HOTKEY_DEFS if d["name"] in self._errors},
+            "last_action": self.last_action,
+            "last_error": self.last_error,
+        }
+
+    def start(self, handler: Callable[[str], None]) -> dict[str, Any]:
+        self._handler = handler
+        if sys.platform != "win32":
+            self.last_error = "全局热键仅支持 Windows"
+            return self.status()
+        if self.running:
+            return self.status()
+        # Throttle retries (status polling calls ensure_hotkeys): if a
+        # combo is owned by AdsPower it will keep failing; do not spawn
+        # a thread per poll.
+        now = time.monotonic()
+        if self._last_attempt and now - self._last_attempt < 30.0 and self._errors \
+                and not any(self._registered.values()):
+            return self.status()
+        self._last_attempt = now
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True,
+                                        name="envbox-hotkeys")
+        self._thread.start()
+        self._ready.wait(timeout=2.0)
+        return self.status()
+
+    def stop(self) -> None:
+        if sys.platform == "win32" and self._tid:
+            try:
+                user32, _k, _c, _w, _hp, _ep = _load_dlls()
+                user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
+            except Exception:  # noqa: BLE001
+                pass
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=1.0)
+        self._thread = None
+        self._registered = {}
+
+    def _dispatch(self, name: str) -> None:
+        self.last_action = name
+        handler = self._handler
+        if handler is None:
+            self.last_error = "热键已触发但没有处理函数"
+            return
+        def run() -> None:
+            try:
+                handler(name)
+            except Exception as exc:  # noqa: BLE001
+                self.last_error = f"热键 {name} 执行失败：{exc}"
+        # Never block the message loop: arrange/broadcast can take seconds.
+        threading.Thread(target=run, daemon=True, name=f"envbox-hotkey-{name}").start()
+
+    def _loop(self) -> None:
+        try:
+            user32, kernel32, ctypes, wintypes, _hp, _ep = _load_dlls()
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = f"热键线程启动失败：{exc}"
+            self._ready.set()
+            return
+        self._tid = int(kernel32.GetCurrentThreadId())
+        self._registered = {}
+        self._errors = {}
+        for d in HOTKEY_DEFS:
+            ok = bool(user32.RegisterHotKey(
+                None, d["id"], MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, d["vk"]))
+            self._registered[d["name"]] = ok
+            if not ok:
+                err = _last_error(kernel32)
+                hint = "（已被其他程序占用，如 AdsPower）" if err == 1409 else ""
+                self._errors[d["name"]] = f"RegisterHotKey 失败 GetLastError={err}{hint}"
+        if self._errors and not any(self._registered.values()):
+            self.last_error = "全部全局热键注册失败：" + "；".join(self._errors.values())
+            self._ready.set()
+            self._tid = 0
+            return
+        self._ready.set()
+        by_id = {d["id"]: d["name"] for d in HOTKEY_DEFS}
+        msg = wintypes.MSG()
+        while True:
+            r = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            if r <= 0:
+                break
+            if msg.message == WM_HOTKEY and int(msg.wParam) in by_id:
+                self._dispatch(by_id[int(msg.wParam)])
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+        for d in HOTKEY_DEFS:
+            if self._registered.get(d["name"]):
+                user32.UnregisterHotKey(None, d["id"])
+        self._registered = {}
+        self._tid = 0
+
+
+hotkeys = HotkeyManager()
+
+
 # --- Windows engine ------------------------------------------------------
+
+import ctypes as _ctypes  # noqa: E402
+from ctypes import wintypes as _wintypes  # noqa: E402
+
+
+class _WINDOWPLACEMENT(_ctypes.Structure):
+    _fields_ = [("length", _ctypes.c_uint), ("flags", _ctypes.c_uint),
+                ("showCmd", _ctypes.c_uint), ("ptMin", _wintypes.POINT),
+                ("ptMax", _wintypes.POINT), ("rcNormal", _wintypes.RECT)]
+
 
 class Win32SyncEngine:
     """Hook master input, replay to follower HWNDs. Windows only."""
@@ -112,71 +618,143 @@ class Win32SyncEngine:
         self._queue: queue.Queue = queue.Queue(maxsize=8192)
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self._generation = 0
         self.master_pid = 0
         self.follower_pids: list[int] = []
         self.replicated = 0
         self.error: str | None = None
+        self.hook_ok = False
+        self.delay_click: Any = False
+        self.delay_input: Any = False
+        self.sync_clicks = True
+        self.sync_scroll = True
+        self.sync_keyboard = True
         self._hook_tid = 0
         self._master_hwnd = 0
+        self._follower_hwnds: dict[int, Any] = {}
+        self._ready = threading.Event()
+        self._activated_at: dict[int, float] = {}
+        self._last_down: tuple[int, int, int, float] | None = None
 
     # -- lifecycle --
-    def start(self, master_pid: int, follower_pids: list[int]) -> bool:
-        if sys.platform != "win32" or not master_pid or not follower_pids:
+    def start(self, master_pid: int, follower_pids: list[int], *,
+              delay_click: Any = False, delay_input: Any = False,
+              sync_clicks: bool = True, sync_scroll: bool = True,
+              sync_keyboard: bool = True, timeout: float = 2.5) -> bool:
+        """Start hooks and wait until installation is confirmed.
+
+        Returns True only when both low-level hooks installed. On any
+        failure ``hook_ok``/``active`` stay False and ``error`` explains
+        why, so callers fall back to CDP sync instead of going dark.
+        """
+        if sys.platform != "win32":
+            self.hook_ok = False
+            self.error = "Win32 全窗口同步仅支持 Windows"
+            return False
+        if not master_pid or not follower_pids:
+            self.hook_ok = False
+            self.error = "未找到主控/被控窗口进程 PID，无法安装 Win32 同步钩子"
             return False
         self.stop()
+        self._generation += 1
+        gen = self._generation
         self.master_pid = int(master_pid)
         self.follower_pids = [int(p) for p in follower_pids if p]
+        self.delay_click = delay_click
+        self.delay_input = delay_input
+        self.sync_clicks = bool(sync_clicks)
+        self.sync_scroll = bool(sync_scroll)
+        self.sync_keyboard = bool(sync_keyboard)
         self._stop = threading.Event()
+        self._ready = threading.Event()
         self.replicated = 0
         self.error = None
-        for target, name in ((self._hook_thread, "envbox-sync-hook"),
-                             (self._replay_loop, "envbox-sync-replay")):
-            th = threading.Thread(target=target, daemon=True, name=name)
-            th.start()
-            self._threads.append(th)
+        self.hook_ok = False
+        self._master_hwnd = 0
+        self._follower_hwnds = {}
+        self._activated_at = {}
+        self._last_down = None
+        while True:  # drain stale events from a previous session
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+        hook_th = threading.Thread(target=self._hook_thread, args=(gen,),
+                                   daemon=True, name="envbox-sync-hook")
+        hook_th.start()
+        self._threads = [hook_th]
+        if not self._ready.wait(timeout=timeout):
+            self.error = f"同步钩子安装超时（{timeout:.1f}s 未确认），已回退 CDP 同步"
+            self.hook_ok = False
+            self._shutdown_threads()
+            return False
+        if not self.hook_ok:
+            # error already set by the hook thread (with GetLastError).
+            self._shutdown_threads()
+            return False
+        replay_th = threading.Thread(target=self._replay_loop, args=(gen,),
+                                     daemon=True, name="envbox-sync-replay")
+        replay_th.start()
+        self._threads.append(replay_th)
         return True
 
-    def stop(self) -> None:
+    def _shutdown_threads(self) -> None:
         self._stop.set()
         if sys.platform == "win32" and self._hook_tid:
             try:
-                import ctypes
-                ctypes.windll.user32.PostThreadMessageW(self._hook_tid, 0x0012, 0, 0)  # WM_QUIT
+                user32, _k, _c, _w, _hp, _ep = _load_dlls()
+                user32.PostThreadMessageW(self._hook_tid, WM_QUIT, 0, 0)
             except Exception:  # noqa: BLE001
                 pass
+        for th in self._threads:
+            if th is not threading.current_thread() and th.is_alive():
+                th.join(timeout=1.0)
         self._threads = []
+
+    def stop(self) -> None:
+        self._generation += 1
+        self._shutdown_threads()
+        self.hook_ok = False
         self.master_pid = 0
         self.follower_pids = []
+        self._master_hwnd = 0
+        self._follower_hwnds = {}
 
     @property
     def active(self) -> bool:
-        return bool(self.master_pid) and not self._stop.is_set()
+        return bool(self.master_pid) and self.hook_ok and not self._stop.is_set()
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "active": self.active,
+            "hook_ok": bool(self.hook_ok),
+            "error": self.error,
+            "master_pid": self.master_pid,
+            "follower_pids": list(self.follower_pids),
+            "master_hwnd_found": bool(self._master_hwnd),
+            "follower_hwnds_found": sum(1 for h in self._follower_hwnds.values() if h),
+            "follower_hwnds_total": len(self.follower_pids),
+            "replicated": self.replicated,
+            "delay_click": self.delay_click,
+            "delay_input": self.delay_input,
+        }
 
     # -- ctypes plumbing --
     def _user32(self):
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.windll.user32
-        u.SetWindowsHookExW.restype = ctypes.c_void_p
-        u.CallNextHookEx.restype = ctypes.c_ssize_t
-        u.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
-                                     ctypes.c_size_t, ctypes.c_ssize_t]
-        u.GetForegroundWindow.restype = ctypes.c_void_p
-        u.WindowFromPoint.restype = ctypes.c_void_p
-        u.GetAncestor.restype = ctypes.c_void_p
-        u.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint,
-                                   ctypes.c_size_t, ctypes.c_ssize_t]
-        u.EnumWindows.argtypes = [ctypes.c_void_p, ctypes.c_ssize_t]
-        return u, ctypes, wintypes
+        user32, _k, ctypes, wintypes, _hp, _ep = _load_dlls()
+        return user32, ctypes, wintypes
 
     def _pid_of(self, u, hwnd) -> int:
         import ctypes
+        if not hwnd:
+            return 0
         pid = ctypes.c_ulong(0)
         u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return int(pid.value)
 
     def _master_foreground(self, u) -> bool:
-        return bool(self.master_pid) and self._pid_of(u, u.GetForegroundWindow()) == self.master_pid
+        return bool(self.master_pid) and \
+            self._pid_of(u, u.GetForegroundWindow()) == self.master_pid
 
     def _mk_flags(self, u) -> int:
         mk = 0
@@ -191,12 +769,27 @@ class Win32SyncEngine:
         except queue.Full:
             pass
 
-    def _hook_thread(self) -> None:
+    def _hook_thread(self, gen: int) -> None:
         import ctypes
         from ctypes import wintypes
-        u, _, _ = self._user32()
-        kernel32 = ctypes.windll.kernel32
-        self._hook_tid = kernel32.GetCurrentThreadId()
+        try:
+            u, kernel32, _c, _w, HOOKPROC, _ep = _load_dlls()
+        except Exception as exc:  # noqa: BLE001
+            if gen == self._generation:
+                self.error = f"加载 user32/kernel32 失败：{exc}"
+                self.hook_ok = False
+                self._ready.set()
+            return
+        self._hook_tid = int(kernel32.GetCurrentThreadId())
+
+        # Resolve the master HWND *before* installing hooks so the very
+        # first click is not misclassified as a menu popup.
+        try:
+            master_hwnd = self._find_window(u, self.master_pid)
+            if gen == self._generation:
+                self._master_hwnd = master_hwnd or 0
+        except Exception:  # noqa: BLE001
+            pass
 
         class POINT(ctypes.Structure):
             _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
@@ -211,71 +804,121 @@ class Win32SyncEngine:
                         ("flags", ctypes.c_ulong), ("time", ctypes.c_ulong),
                         ("extra", ctypes.c_size_t)]
 
-        HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int,
-                                      ctypes.c_size_t, ctypes.c_ssize_t)
         last_move = [0.0]
 
+        def menu_rect(root, x: int, y: int):
+            """Popup rect tuple if (x,y) hit a master menu/popup, else None."""
+            if not root or root == self._master_hwnd:
+                return None
+            if not is_popup_class(self._class_name(u, root)):
+                return None
+            r = wintypes.RECT()
+            if u.GetWindowRect(root, ctypes.byref(r)):
+                return (r.left, r.top, r.right - r.left, r.bottom - r.top)
+            return None
+
         def mouse_proc(code, wp, lp):
-            if code >= 0 and self.master_pid:
-                s = ctypes.cast(lp, ctypes.POINTER(MSLL)).contents
-                if not (s.flags & 0x01):  # LLMHF_INJECTED
-                    msg = int(wp)
-                    if msg in (WM_MOUSEWHEEL, WM_MOUSEHWHEEL):
-                        if self._master_foreground(u):
-                            delta = ctypes.c_short((s.mouseData >> 16) & 0xFFFF).value
-                            if delta:
-                                self._push(("wheel", msg, delta, s.pt.x, s.pt.y, self._mk_flags(u)))
-                    elif msg in BUTTON_MSGS or msg == WM_MOUSEMOVE:
-                        hit = u.WindowFromPoint(POINT(s.pt.x, s.pt.y))
-                        if hit and self._pid_of(u, hit) == self.master_pid:
-                            root = u.GetAncestor(hit, 2) or hit  # GA_ROOT
-                            menu = None
-                            if root != self._master_hwnd:
-                                r = wintypes.RECT()
-                                if u.GetWindowRect(root, ctypes.byref(r)):
-                                    menu = (r.left, r.top, r.right - r.left, r.bottom - r.top)
-                            if msg == WM_MOUSEMOVE:
-                                now = time.monotonic()
-                                dragging = bool(self._mk_flags(u) & 0x13)
-                                if not dragging and now - last_move[0] < 0.03:
-                                    return u.CallNextHookEx(None, code, wp, lp)
-                                last_move[0] = now
-                                self._push(("move", s.pt.x, s.pt.y, self._mk_flags(u), menu))
-                            else:
-                                self._push(("click", msg, s.pt.x, s.pt.y, self._mk_flags(u), menu))
+            try:
+                if code >= 0 and self.master_pid and gen == self._generation:
+                    s = ctypes.cast(lp, ctypes.POINTER(MSLL)).contents
+                    if not (s.flags & 0x01):  # LLMHF_INJECTED
+                        msg = int(wp)
+                        if msg in (WM_MOUSEWHEEL, WM_MOUSEHWHEEL):
+                            if self._master_foreground(u):
+                                delta = ctypes.c_short((s.mouseData >> 16) & 0xFFFF).value
+                                if delta:
+                                    hit = u.WindowFromPoint(wintypes.POINT(s.pt.x, s.pt.y))
+                                    root = u.GetAncestor(hit, 2) if hit else None
+                                    menu = menu_rect(root, s.pt.x, s.pt.y) \
+                                        if hit and self._pid_of(u, hit) == self.master_pid else None
+                                    # Wheel only when over a master window
+                                    # (main or its popup), not over taskbar /
+                                    # another app while master is foreground.
+                                    if hit and self._pid_of(u, hit) == self.master_pid:
+                                        self._push(("wheel", msg, delta, s.pt.x, s.pt.y,
+                                                    self._mk_flags(u), menu))
+                        elif msg in BUTTON_MSGS or msg == WM_MOUSEMOVE:
+                            hit = u.WindowFromPoint(wintypes.POINT(s.pt.x, s.pt.y))
+                            if hit and self._pid_of(u, hit) == self.master_pid:
+                                root = u.GetAncestor(hit, 2) or hit  # GA_ROOT
+                                menu = menu_rect(root, s.pt.x, s.pt.y)
+                                xbutton = (s.mouseData >> 16) & 0xFFFF \
+                                    if msg in (WM_XBUTTONDOWN, WM_XBUTTONUP) else 0
+                                if msg == WM_MOUSEMOVE:
+                                    now = time.monotonic()
+                                    dragging = bool(self._mk_flags(u) & 0x13)
+                                    if not dragging and menu is None \
+                                            and now - last_move[0] < 0.03:
+                                        return u.CallNextHookEx(None, code, wp, lp)
+                                    last_move[0] = now
+                                    self._push(("move", s.pt.x, s.pt.y,
+                                                self._mk_flags(u), menu))
+                                else:
+                                    self._push(("click", msg, s.pt.x, s.pt.y,
+                                                self._mk_flags(u), menu, int(xbutton)))
+            except Exception:  # noqa: BLE001 - a hook proc must never raise
+                pass
             return u.CallNextHookEx(None, code, wp, lp)
 
         def kbd_proc(code, wp, lp):
-            if code >= 0 and self.master_pid:
-                s = ctypes.cast(lp, ctypes.POINTER(KBDLL)).contents
-                msg = int(wp)
-                if (not (s.flags & 0x10)  # LLKHF_INJECTED
-                        and msg in (WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP)
-                        and self._master_foreground(u)):
-                    if s.vkCode == VK_PROCESSKEY:
-                        pass  # IME composition: never forward
-                    else:
-                        self._push(("key", msg, int(s.vkCode), int(s.scanCode),
-                                    bool(s.flags & 0x01)))  # LLKHF_EXTENDED
+            try:
+                if code >= 0 and self.master_pid and gen == self._generation:
+                    s = ctypes.cast(lp, ctypes.POINTER(KBDLL)).contents
+                    msg = int(wp)
+                    if (not (s.flags & 0x10)  # LLKHF_INJECTED
+                            and msg in (WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP)
+                            and self._master_foreground(u)):
+                        if s.vkCode == VK_PROCESSKEY:
+                            pass  # IME composition: never forward
+                        else:
+                            self._push(("key", msg, int(s.vkCode), int(s.scanCode),
+                                        bool(s.flags & 0x01)))  # LLKHF_EXTENDED
+            except Exception:  # noqa: BLE001
+                pass
             return u.CallNextHookEx(None, code, wp, lp)
 
         mouse_cb, kbd_cb = HOOKPROC(mouse_proc), HOOKPROC(kbd_proc)
-        hmod = kernel32.GetModuleHandleW(None)
+        # Correct HMODULE (full pointer width now); low-level hooks run
+        # in this process, so the exe module handle is right, with NULL
+        # as the documented fallback if it ever comes back empty.
+        hmod = kernel32.GetModuleHandleW(None) or None
         mouse_hook = u.SetWindowsHookExW(14, mouse_cb, hmod, 0)   # WH_MOUSE_LL
+        mouse_err = 0 if mouse_hook else _last_error(kernel32)
         kbd_hook = u.SetWindowsHookExW(13, kbd_cb, hmod, 0)       # WH_KEYBOARD_LL
-        if not mouse_hook or not kbd_hook:
-            self.error = "同步钩子安装失败"
+        kbd_err = 0 if kbd_hook else _last_error(kernel32)
+        if gen == self._generation:
+            if mouse_hook and kbd_hook:
+                self.hook_ok = True
+                self.error = None
+            else:
+                self.hook_ok = False
+                parts = []
+                if not mouse_hook:
+                    parts.append(f"鼠标钩子 SetWindowsHookExW(WH_MOUSE_LL) 失败 "
+                                 f"GetLastError={mouse_err}")
+                if not kbd_hook:
+                    parts.append(f"键盘钩子 SetWindowsHookExW(WH_KEYBOARD_LL) 失败 "
+                                 f"GetLastError={kbd_err}")
+                self.error = "；".join(parts) + "，已回退 CDP 同步"
+            self._ready.set()
+        if not (mouse_hook and kbd_hook):
+            if mouse_hook:
+                u.UnhookWindowsHookEx(mouse_hook)
+            if kbd_hook:
+                u.UnhookWindowsHookEx(kbd_hook)
+            self._hook_tid = 0
+            return
         msg = wintypes.MSG()
-        while not self._stop.is_set():
+        while not self._stop.is_set() and gen == self._generation:
             r = u.GetMessageW(ctypes.byref(msg), None, 0, 0)
             if r <= 0:
                 break
             u.TranslateMessage(ctypes.byref(msg))
             u.DispatchMessageW(ctypes.byref(msg))
-        if mouse_hook:
-            u.UnhookWindowsHookEx(mouse_hook)
-        if kbd_hook:
-            u.UnhookWindowsHookEx(kbd_hook)
+        u.UnhookWindowsHookEx(mouse_hook)
+        u.UnhookWindowsHookEx(kbd_hook)
+        if gen == self._generation:
+            self.hook_ok = False
         self._hook_tid = 0
 
     # -- window lookup --
@@ -289,41 +932,39 @@ class Win32SyncEngine:
         import ctypes
         from ctypes import wintypes
         best: list = [None, -1]
+        _u, _k, _c, _w, _hp, ENUMPROC = _load_dlls()
 
         def cb(hwnd, _lp):
-            if self._pid_of(u, hwnd) != pid:
-                return True
-            cls = self._class_name(u, hwnd)
-            if "Chrome_WidgetWin" not in cls:
-                return True
-            visible = bool(u.IsWindowVisible(hwnd))
-            iconic = bool(u.IsIconic(hwnd))
-            # normal (restored) size via placement
-            class PLACEMENT(ctypes.Structure):
-                _fields_ = [("length", ctypes.c_uint), ("flags", ctypes.c_uint),
-                            ("showCmd", ctypes.c_uint), ("ptMin", wintypes.POINT),
-                            ("ptMax", wintypes.POINT), ("rcNormal", wintypes.RECT)]
-            pl = PLACEMENT()
-            pl.length = ctypes.sizeof(PLACEMENT)
-            w = h = 0
-            if u.GetWindowPlacement(hwnd, ctypes.byref(pl)):
-                w = pl.rcNormal.right - pl.rcNormal.left
-                h = pl.rcNormal.bottom - pl.rcNormal.top
-            if w <= 0 or h <= 0:
-                r = wintypes.RECT()
-                if u.GetWindowRect(hwnd, ctypes.byref(r)):
-                    w, h = r.right - r.left, r.bottom - r.top
-            exstyle = u.GetWindowLongW(hwnd, -20) & 0xFFFFFFFF  # GWL_EXSTYLE
-            buf = ctypes.create_unicode_buffer(128)
-            title_len = u.GetWindowTextW(hwnd, buf, 128)
-            score = window_score(
-                visible, iconic, bool(exstyle & 0x80), bool(u.GetWindow(hwnd, 4)),
-                "Chrome_WidgetWin_1" in cls, w, h, title_len > 0)
-            if score is not None and score > best[1]:
-                best[0], best[1] = hwnd, score
+            try:
+                if self._pid_of(u, hwnd) != pid:
+                    return True
+                cls = self._class_name(u, hwnd)
+                if "Chrome_WidgetWin" not in cls:
+                    return True
+                visible = bool(u.IsWindowVisible(hwnd))
+                iconic = bool(u.IsIconic(hwnd))
+                pl = _WINDOWPLACEMENT()
+                pl.length = ctypes.sizeof(_WINDOWPLACEMENT)
+                w = h = 0
+                if u.GetWindowPlacement(hwnd, ctypes.byref(pl)):
+                    w = pl.rcNormal.right - pl.rcNormal.left
+                    h = pl.rcNormal.bottom - pl.rcNormal.top
+                if w <= 0 or h <= 0:
+                    r = wintypes.RECT()
+                    if u.GetWindowRect(hwnd, ctypes.byref(r)):
+                        w, h = r.right - r.left, r.bottom - r.top
+                exstyle = int(u.GetWindowLongPtrW(hwnd, -20)) & 0xFFFFFFFF  # GWL_EXSTYLE
+                buf = ctypes.create_unicode_buffer(128)
+                title_len = u.GetWindowTextW(hwnd, buf, 128)
+                score = window_score(
+                    visible, iconic, bool(exstyle & 0x80), bool(u.GetWindow(hwnd, 4)),
+                    "Chrome_WidgetWin_1" in cls, w, h, title_len > 0)
+                if score is not None and score > best[1]:
+                    best[0], best[1] = hwnd, score
+            except Exception:  # noqa: BLE001
+                pass
             return True
 
-        ENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_ssize_t)
         u.EnumWindows(ENUMPROC(cb), 0)
         return best[0]
 
@@ -331,19 +972,23 @@ class Win32SyncEngine:
         import ctypes
         from ctypes import wintypes
         found: list = []
+        _u, _k, _c, _w, _hp, ENUMPROC = _load_dlls()
 
         def cb(hwnd, _lp):
-            if (self._pid_of(u, hwnd) == pid and hwnd != main_hwnd
-                    and u.IsWindowVisible(hwnd)):
-                cls = self._class_name(u, hwnd)
-                if "Chrome_WidgetWin" in cls or cls == "#32768":
-                    r = wintypes.RECT()
-                    if u.GetWindowRect(hwnd, ctypes.byref(r)) \
-                            and r.right - r.left > 50 and r.bottom - r.top > 30:
-                        found.append((hwnd, (r.left, r.top, r.right - r.left, r.bottom - r.top)))
+            try:
+                if (self._pid_of(u, hwnd) == pid and hwnd != main_hwnd
+                        and u.IsWindowVisible(hwnd)):
+                    cls = self._class_name(u, hwnd)
+                    if is_popup_class(cls):
+                        r = wintypes.RECT()
+                        if u.GetWindowRect(hwnd, ctypes.byref(r)) \
+                                and r.right - r.left > 50 and r.bottom - r.top > 30:
+                            found.append((hwnd, (r.left, r.top,
+                                                  r.right - r.left, r.bottom - r.top)))
+            except Exception:  # noqa: BLE001
+                pass
             return True
 
-        ENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_ssize_t)
         u.EnumWindows(ENUMPROC(cb), 0)
         if not found:
             return None
@@ -373,11 +1018,34 @@ class Win32SyncEngine:
         u.ClientToScreen(hwnd, ctypes.byref(pt))
         return pt.x, pt.y
 
-    def _replay_menu_click(self, pid: int, rel_x: int, rel_y: int, menu_w: int, menu_h: int) -> None:
+    def _activate_follower(self, u, slave, mouse_msg: int | None = None) -> None:
+        """Flip Chrome's internal active/focus state without stealing
+        foreground focus (see module docstring for the trade-off)."""
+        now = time.monotonic()
+        key = int(slave or 0)
+        if now - self._activated_at.get(key, 0.0) < 1.0:
+            return
+        self._activated_at[key] = now
+        if mouse_msg is not None:
+            u.PostMessageW(slave, WM_MOUSEACTIVATE, slave, pack_xy(HTCLIENT, mouse_msg))
+        u.PostMessageW(slave, WM_ACTIVATE, WA_ACTIVE, 0)
+        u.PostMessageW(slave, WM_SETFOCUS, 0, 0)
+
+    def _replay_menu_click(self, pid: int, rel_x: int, rel_y: int,
+                           menu_w: int, menu_h: int, down_msg: int = WM_LBUTTONDOWN) -> None:
+        up_msg = {WM_LBUTTONDOWN: WM_LBUTTONUP, WM_RBUTTONDOWN: WM_RBUTTONUP,
+                  WM_MBUTTONDOWN: WM_MBUTTONUP}.get(down_msg, WM_LBUTTONUP)
+        gen = self._generation
+
         def work() -> None:
+            delay = delay_seconds(self.delay_click, kind="click")
+            if delay:
+                time.sleep(delay)
             u, _, _ = self._user32()
+            # The follower popup may lag the master's (its own menu opens
+            # after the replayed toolbar/tab click): poll briefly.
             for _ in range(40):
-                if self._stop.is_set():
+                if self._stop.is_set() or gen != self._generation:
                     return
                 main = self._find_window(u, pid)
                 hit = self._find_popup(u, pid, main, (menu_w, menu_h))
@@ -386,37 +1054,54 @@ class Win32SyncEngine:
                     x = scale_coord(rel_x, menu_w, w)
                     y = scale_coord(rel_y, menu_h, h)
                     lp = pack_xy(x, y)
+                    u.PostMessageW(menu, WM_MOUSEACTIVATE, menu,
+                                   pack_xy(HTCLIENT, down_msg))
                     u.PostMessageW(menu, WM_MOUSEMOVE, 0, lp)
-                    u.PostMessageW(menu, WM_LBUTTONDOWN, 1, lp)
+                    u.PostMessageW(menu, down_msg, mk_for_msg(down_msg, 0), lp)
                     time.sleep(0.07)
-                    u.PostMessageW(menu, WM_LBUTTONUP, 0, lp)
+                    u.PostMessageW(menu, up_msg, mk_for_msg(up_msg, 0), lp)
+                    self.replicated += 1
                     return
                 time.sleep(0.025)
         threading.Thread(target=work, daemon=True, name="envbox-sync-menu").start()
 
+    def _refresh_windows(self, u) -> None:
+        master_hwnd = self._find_window(u, self.master_pid) if self.master_pid else None
+        self._master_hwnd = master_hwnd or 0
+        self._follower_hwnds = {p: self._find_window(u, p) for p in self.follower_pids}
+
     # -- replay --
-    def _replay_loop(self) -> None:
+    def _replay_loop(self, gen: int) -> None:
         u, _, _ = self._user32()
-        shift = ctrl = False
+        shift = ctrl = alt = False
         caps = bool(u.GetKeyState(0x14) & 1)
         keys_down: set[int] = set()
-        master_hwnd = None
-        follower_hwnds: dict[int, Any] = {}
         refreshed = 0.0
-        while not self._stop.is_set():
+        try:
+            self._refresh_windows(u)
+            refreshed = time.monotonic()
+        except Exception:  # noqa: BLE001
+            pass
+        while not self._stop.is_set() and gen == self._generation:
             try:
                 ev = self._queue.get(timeout=0.05)
             except queue.Empty:
-                continue
+                ev = None
             now = time.monotonic()
-            if now - refreshed > 0.5 or master_hwnd is None:
+            if now - refreshed > 0.5:
+                # Refresh even when idle so status() HWND counts and the
+                # hook's menu detection stay truthful.
                 refreshed = now
-                master_hwnd = self._find_window(u, self.master_pid)
-                self._master_hwnd = master_hwnd or 0
-                follower_hwnds = {p: self._find_window(u, p) for p in self.follower_pids}
+                try:
+                    self._refresh_windows(u)
+                except Exception:  # noqa: BLE001
+                    pass
+            if ev is None:
+                continue
+            master_hwnd = self._master_hwnd
             if not master_hwnd:
                 continue
-            slaves = [(p, h) for p, h in follower_hwnds.items() if h]
+            slaves = [(p, h) for p, h in self._follower_hwnds.items() if h]
             if not slaves:
                 continue
             msize = self._client_size(u, master_hwnd)
@@ -424,20 +1109,25 @@ class Win32SyncEngine:
                 continue
             mw, mh = msize
             kind = ev[0]
+            posted = False
             try:
                 if kind in ("click", "move"):
+                    if not self.sync_clicks:
+                        continue
                     if kind == "click":
-                        _, msg, x, y, mk, menu = ev
+                        _, msg, x, y, mk, menu, xbutton = ev
                     else:
                         _, x, y, mk, menu = ev
-                        msg = WM_MOUSEMOVE
+                        msg, xbutton = WM_MOUSEMOVE, 0
                     if menu is not None:
                         ml, mt, menu_w, menu_h = menu
-                        if msg == WM_LBUTTONDOWN:
+                        if msg in BUTTON_DOWN_MSGS:
                             for pid, _h in slaves:
-                                self._replay_menu_click(pid, x - ml, y - mt, menu_w, menu_h)
+                                self._replay_menu_click(pid, x - ml, y - mt,
+                                                        menu_w, menu_h, msg)
+                            posted = True
                         elif msg == WM_MOUSEMOVE:
-                            # hover: highlight item / expand submenu in follower menu
+                            # hover: highlight item / expand submenu
                             for pid, h in slaves:
                                 hit = self._find_popup(u, pid, h, (menu_w, menu_h))
                                 if hit:
@@ -445,59 +1135,124 @@ class Win32SyncEngine:
                                     u.PostMessageW(pop, WM_MOUSEMOVE, mk, pack_xy(
                                         scale_coord(x - ml, menu_w, w),
                                         scale_coord(y - mt, menu_h, hh)))
+                                    posted = True
+                        # Button-up inside a menu: the menu click worker
+                        # already posts down+up; forwarding the real up
+                        # would double-fire / close the follower menu.
+                        if posted:
+                            self.replicated += 1
                         continue
+                    # Client coords: Chrome's tab strip / toolbar live in
+                    # the client area, so scaling client->client covers
+                    # tabs, toolbar, address bar and page alike. Points
+                    # slightly outside (frame) keep their sign.
                     cpt = self._screen_to_client(u, master_hwnd, x, y)
                     if cpt is None:
                         continue
+                    if msg in BUTTON_DOWN_MSGS:
+                        delay = delay_seconds(self.delay_click, kind="click")
+                        last = self._last_down
+                        is_double = bool(last and last[0] == msg
+                                         and abs(last[1] - x) < 6 and abs(last[2] - y) < 6
+                                         and now - last[3] < 0.45)
+                        self._last_down = (msg, x, y, now)
+                        if delay and not is_double:
+                            # One random delay per click event, applied in
+                            # queue order so down/up/drag never reorder.
+                            time.sleep(delay)
                     for _pid, slave in slaves:
                         ssize = self._client_size(u, slave)
                         if not ssize:
                             continue
                         sx = scale_coord(cpt[0], mw, ssize[0])
                         sy = scale_coord(cpt[1], mh, ssize[1])
-                        u.PostMessageW(slave, msg, mk, pack_xy(sx, sy))
+                        if msg in BUTTON_DOWN_MSGS:
+                            self._activate_follower(u, slave, msg)
+                        u.PostMessageW(slave, msg, mk_for_msg(msg, mk, xbutton),
+                                       pack_xy(sx, sy))
+                        posted = True
                         if msg == WM_RBUTTONUP:
-                            # posted RBUTTON alone does not open Chrome's
-                            # context menu; WM_CONTEXTMENU (screen coords) does
+                            # Posted RBUTTON alone does not open Chrome's
+                            # context menu; WM_CONTEXTMENU (screen coords) does.
                             spx, spy = self._client_to_screen(u, slave, sx, sy)
-                            u.PostMessageW(slave, WM_CONTEXTMENU, slave, pack_xy(spx, spy))
+                            u.PostMessageW(slave, WM_CONTEXTMENU, slave,
+                                           pack_xy(spx, spy))
                 elif kind == "wheel":
-                    _, msg, delta, x, y, mk = ev
-                    cpt = self._screen_to_client(u, master_hwnd, x, y)
-                    if cpt is None or not (0 <= cpt[0] < mw and 0 <= cpt[1] < mh):
+                    if not self.sync_scroll:
                         continue
-                    for _pid, slave in slaves:
-                        ssize = self._client_size(u, slave)
-                        if not ssize:
+                    _, msg, delta, x, y, mk, menu = ev
+                    if menu is not None:
+                        ml, mt, menu_w, menu_h = menu
+                        for pid, h in slaves:
+                            hit = self._find_popup(u, pid, h, (menu_w, menu_h))
+                            if hit:
+                                pop, (pl, pt_, w, hh) = hit
+                                spx = pl + scale_coord(x - ml, menu_w, w)
+                                spy = pt_ + scale_coord(y - mt, menu_h, hh)
+                                u.PostMessageW(pop, msg, wheel_wparam(delta, mk),
+                                               pack_xy(spx, spy))
+                                posted = True
+                    else:
+                        cpt = self._screen_to_client(u, master_hwnd, x, y)
+                        if cpt is None or not (0 <= cpt[0] < mw and 0 <= cpt[1] < mh):
                             continue
-                        spx, spy = self._client_to_screen(
-                            u, slave,
-                            scale_coord(cpt[0], mw, ssize[0]),
-                            scale_coord(cpt[1], mh, ssize[1]))
-                        u.PostMessageW(slave, msg, wheel_wparam(delta, mk), pack_xy(spx, spy))
+                        for _pid, slave in slaves:
+                            ssize = self._client_size(u, slave)
+                            if not ssize:
+                                continue
+                            # WM_MOUSEWHEEL lParam is screen coords.
+                            spx, spy = self._client_to_screen(
+                                u, slave,
+                                scale_coord(cpt[0], mw, ssize[0]),
+                                scale_coord(cpt[1], mh, ssize[1]))
+                            u.PostMessageW(slave, msg, wheel_wparam(delta, mk),
+                                           pack_xy(spx, spy))
+                            posted = True
                 elif kind == "key":
+                    if not self.sync_keyboard:
+                        continue
                     _, msg, vk, scan, extended = ev
                     down = msg in (WM_KEYDOWN, WM_SYSKEYDOWN)
                     if vk in (0x10, 0xA0, 0xA1):
                         shift = down
                     elif vk in (0x11, 0xA2, 0xA3):
                         ctrl = down
+                    elif vk in (0x12, 0xA4, 0xA5):
+                        alt = down
                     elif vk == 0x14 and down and vk not in keys_down:
                         caps = not caps
                     if down:
                         keys_down.add(vk)
                     else:
                         keys_down.discard(vk)
+                    is_modifier = vk in (0x10, 0xA0, 0xA1, 0x11, 0xA2, 0xA3,
+                                         0x12, 0xA4, 0xA5, 0x5B, 0x5C)
+                    if down and not is_modifier:
+                        delay = delay_seconds(self.delay_input, kind="input")
+                        if delay:
+                            # Small random delay per key-down, in queue
+                            # order. Modifier state is physical (the user
+                            # is holding Ctrl/Shift on the master), so
+                            # keeping it <=~120ms avoids shortcut drift.
+                            time.sleep(delay)
                     for _pid, slave in slaves:
+                        if down and not is_modifier:
+                            self._activate_follower(u, slave)
                         u.PostMessageW(slave, msg, vk, key_lparam(scan, extended, down))
-                        if down and not ctrl:
+                        posted = True
+                        if down and not ctrl and not alt:
                             ch = char_for(vk, shift, caps)
-                            if ch:
+                            # Printable chars only: Enter/Backspace/Tab/Esc
+                            # are handled by Chrome from the key-down;
+                            # also posting WM_CHAR for them double-fires
+                            # (e.g. two deletions) in some text fields.
+                            if ch and ord(ch) >= 0x20:
                                 raw = ch.encode("utf-16-le")
                                 for i in range(0, len(raw), 2):
                                     unit = int.from_bytes(raw[i:i + 2], "little")
                                     u.PostMessageW(slave, WM_CHAR, unit, 1)
-                self.replicated += 1
+                if posted:
+                    self.replicated += 1
             except Exception as exc:  # noqa: BLE001
                 self.error = str(exc)
 

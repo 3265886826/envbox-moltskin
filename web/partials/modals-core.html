@@ -1451,64 +1451,143 @@
   </div>
 </dialog>
 
-<!-- 多窗口群控同步器（AdsPower 风格 Synchronizer） -->
+<!-- 多窗口同步操作台（AdsPower 式 Synchronizer） -->
 <dialog class="mask" id="syncMask" aria-labelledby="syncModalTitle">
-  <div class="modal" style="width:min(680px, 95vw)">
+  <div class="modal sync-console" style="width:min(960px, 96vw)">
     <div class="head">
-      <span id="syncModalTitle">多窗口同步器与群控分发（Synchronizer）</span>
+      <span id="syncModalTitle">窗口同步操作台（Synchronizer）</span>
       <button class="x" data-close="syncMask" aria-label="关闭同步器"><svg class="i"><use href="#i-x"/></svg></button>
     </div>
-    <div class="body single" style="display:flex;flex-direction:column;gap:14px">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:9px;background:var(--panel-2);border:1px solid var(--border)">
-        <div>
+    <div class="body single sync-console-body">
+      <!-- 顶部：启动/停止、重启、状态行 -->
+      <div class="sync-topbar">
+        <div class="sync-topbar-actions">
+          <button class="btn small primary" type="button" id="syncToggleBtn">启动同步（Ctrl+Alt+S）</button>
+          <button class="btn small" type="button" id="syncRestartBtn">重启同步（Ctrl+Alt+R）</button>
+        </div>
+        <div class="sync-topbar-status">
           <strong id="syncStateBadge">实时主从同步：未开启</strong>
-          <div class="hint" id="syncStateSub">主窗口全部操作同步：新建/关闭/切换标签、工具栏、个人资料与三点菜单、右键菜单、地址栏、鼠标点击拖动移动、滚轮、键盘与中文上屏。建议先统一大小再开启同步。</div>
+          <div class="hint" id="syncStateSub">主窗口操作同步到被控窗口。建议先统一大小再启动同步。</div>
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn small" type="button" id="syncUnifyBtn">统一大小</button>
-          <button class="btn small" type="button" id="syncTileGridBtn">宫格平铺运行窗口</button>
-          <button class="btn small primary" type="button" id="syncToggleBtn">开启实时同步</button>
+        <div class="sync-opt-row" aria-label="同步项勾选">
+          <span class="dim">同步项</span>
+          <label><input type="checkbox" id="syncOptUrl" checked>网址跳转</label>
+          <label><input type="checkbox" id="syncOptClick" checked>鼠标点击</label>
+          <label><input type="checkbox" id="syncOptScroll" checked>页面滚轮</label>
+          <label><input type="checkbox" id="syncOptKey" checked>输入与按键</label>
         </div>
       </div>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-        <div class="field">
-          <label for="syncMasterSelect">主控窗口（Master · 须已打开）</label>
-          <select class="select" id="syncMasterSelect"></select>
-        </div>
-        <div class="field">
-          <label>同步项勾选</label>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;min-height:32px;align-items:center;font-size:12.5px">
-            <label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" id="syncOptUrl" checked>网址跳转</label>
-            <label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" id="syncOptClick" checked>鼠标点击</label>
-            <label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" id="syncOptScroll" checked>页面滚轮</label>
-            <label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" id="syncOptKey" checked>输入与按键</label>
+      <div class="sync-console-main">
+        <!-- 左侧：运行中环境列表 -->
+        <section class="sync-env-pane" aria-label="运行中环境">
+          <div class="sync-pane-head">
+            <strong>运行中环境</strong>
+            <label class="sync-check-all"><input type="checkbox" id="syncSelectAll" checked>全选</label>
           </div>
-        </div>
-      </div>
-
-      <div class="field">
-        <label>被控窗口（Followers · 勾选参与同步或群控广播的运行中窗口）</label>
-        <div id="syncFollowersBox" style="max-height:130px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px"></div>
-      </div>
-
-      <div style="border-top:1px solid var(--border-soft);padding-top:12px;display:flex;flex-direction:column;gap:10px">
-        <strong style="font-size:13px">群控广播动作（支持独立剪贴板逐窗口差异化仿真输入）</strong>
-        <div class="field-row">
-          <input class="input" id="syncBroadcastUrl" aria-label="同步打开的网址" style="flex:1" dir="ltr" spellcheck="false" placeholder="输入网址（如 https://x.com/home）一键在全部勾选窗口同步打开">
-          <button class="btn small" type="button" id="syncGoUrlBtn">同步打开网址</button>
-        </div>
-        <div class="field">
-          <label for="syncBroadcastText">仿真人工打字内容（若选「逐窗口分发不同文案」，每行对应 1 个窗口，防止多号文案雷同）</label>
-          <textarea class="input" id="syncBroadcastText" rows="3" placeholder="第 1 个窗口输入的文案&#10;第 2 个窗口输入的文案"></textarea>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between">
-          <input class="input" id="syncTargetSelector" aria-label="输入目标 CSS 选择器" style="flex:1;min-width:210px" dir="ltr" spellcheck="false" placeholder="CSS 选择器（留空输至当前焦点）">
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button class="btn small" type="button" id="syncTypeSameBtn">全窗口仿真输入相同文案</button>
-            <button class="btn small primary" type="button" id="syncTypeUniqueBtn">逐窗口分发不同文案</button>
+          <div class="sync-env-cols" aria-hidden="true">
+            <span></span><span>序号</span><span>环境名称</span><span>状态</span><span>主控</span>
           </div>
-        </div>
+          <div id="syncFollowersBox" class="sync-env-list"></div>
+          <p class="hint" id="syncEnvHint">勾选参与同步/群控的环境，单选一个作为主控窗口。</p>
+        </section>
+
+        <!-- 右侧：操作台三标签 -->
+        <section class="sync-ops-pane" aria-label="同步操作台">
+          <div class="sync-tabs" role="tablist" aria-label="操作台标签">
+            <button type="button" role="tab" id="syncTabBtnWindow" data-sync-tab="window" aria-selected="true" class="active">窗口管理</button>
+            <button type="button" role="tab" id="syncTabBtnText" data-sync-tab="text" aria-selected="false">文本管理</button>
+            <button type="button" role="tab" id="syncTabBtnTabs" data-sync-tab="tabs" aria-selected="false">标签页管理</button>
+          </div>
+
+          <!-- 窗口管理 -->
+          <div class="sync-tab-panel" id="syncTabWindow" role="tabpanel" aria-labelledby="syncTabBtnWindow">
+            <div class="sync-btn-row">
+              <button class="btn small" type="button" id="syncUnifyBtn">统一大小</button>
+              <button class="btn small" type="button" id="syncShowWindowsBtn">显示窗口</button>
+            </div>
+            <div class="field">
+              <label for="syncDisplaySelect">显示器</label>
+              <select class="select" id="syncDisplaySelect"></select>
+            </div>
+            <label class="sync-switch-row"><input type="checkbox" id="syncAutoArrangeByDisplay" checked><span>根据显示器分辨率自动排列</span></label>
+            <div class="field">
+              <label>排列方式</label>
+              <div class="sync-radio-row">
+                <label><input type="radio" name="syncArrangeLayout" value="grid" checked>宫格平铺</label>
+                <label><input type="radio" name="syncArrangeLayout" value="cascade">重叠平铺</label>
+              </div>
+            </div>
+            <div class="sync-btn-row">
+              <button class="btn small primary" type="button" id="syncArrangeBtn">一键排列（Ctrl+Alt+Z）</button>
+            </div>
+            <p class="hint">「显示窗口」将所选窗口统一大小并置顶到最前（现有排列接口近似实现）。</p>
+          </div>
+
+          <!-- 文本管理 -->
+          <div class="sync-tab-panel" id="syncTabText" role="tabpanel" aria-labelledby="syncTabBtnText" hidden>
+            <div class="sync-btn-row">
+              <button class="btn small" type="button" id="syncClearTextBtn">清空内容</button>
+              <button class="btn small" type="button" id="syncPasteClipboardBtn">粘贴内容</button>
+            </div>
+            <div class="sync-switch-grid">
+              <label class="sync-switch-row"><input type="checkbox" id="syncDelayClick"><span>仿真操作延迟点击</span></label>
+              <label class="sync-switch-row"><input type="checkbox" id="syncDelayInput"><span>仿真操作延迟输入</span></label>
+            </div>
+            <div class="field">
+              <label>随机数字范围</label>
+              <div class="sync-inline-row">
+                <input class="input sync-num-input" id="syncNumberMin" type="number" step="1" value="1" aria-label="随机数字最小值">
+                <span class="dim">-</span>
+                <input class="input sync-num-input" id="syncNumberMax" type="number" step="1" value="100" aria-label="随机数字最大值">
+                <button class="btn small" type="button" id="syncRandomNumberBtn">输入随机数字（Ctrl+Alt+F）</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="syncSameText">相同文本</label>
+              <div class="sync-inline-row">
+                <input class="input" id="syncSameText" style="flex:1" spellcheck="false" placeholder="全部所选窗口输入同一段文本">
+                <button class="btn small" type="button" id="syncTypeSameBtn">相同文本输入（Ctrl+Alt+G）</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="syncBroadcastText">指定文本（每行一条）</label>
+              <textarea class="input" id="syncBroadcastText" rows="4" placeholder="第 1 条文本&#10;第 2 条文本"></textarea>
+              <div class="sync-radio-row" style="margin-top:6px">
+                <label><input type="radio" name="syncTextMode" value="sequential" checked>顺序输入</label>
+                <label><input type="radio" name="syncTextMode" value="random">随机输入</label>
+                <label><input type="radio" name="syncTextMode" value="designated">指定输入</label>
+                <label class="sync-designated-wrap">第
+                  <input class="input sync-num-input" id="syncDesignatedIndex" type="number" step="1" min="1" value="1" aria-label="指定输入第几条" disabled>
+                条</label>
+                <button class="btn small primary" type="button" id="syncTypeUniqueBtn" style="margin-left:auto">执行指定文本输入</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="syncTargetSelector">输入目标 CSS 选择器（留空输至当前焦点）</label>
+              <input class="input" id="syncTargetSelector" dir="ltr" spellcheck="false" placeholder="如 input[name=q]">
+            </div>
+          </div>
+
+          <!-- 标签页管理 -->
+          <div class="sync-tab-panel" id="syncTabTabs" role="tabpanel" aria-labelledby="syncTabBtnTabs" hidden>
+            <div class="sync-btn-row">
+              <button class="btn small" type="button" id="syncUnifyTabsBtn">统一标签页</button>
+              <button class="btn small" type="button" id="syncCloseOtherTabsBtn">关闭其他</button>
+              <button class="btn small" type="button" id="syncCloseCurrentTabBtn">关闭当前标签页</button>
+              <button class="btn small" type="button" id="syncCloseBlankTabsBtn">关闭空白标签页</button>
+            </div>
+            <p class="hint">「统一标签页」以主控窗口的标签页为准，同步到全部所选窗口。</p>
+            <div class="field">
+              <label for="syncOpenUrls">打开网址（每行一个）</label>
+              <textarea class="input" id="syncOpenUrls" rows="4" dir="ltr" spellcheck="false" placeholder="https://example.com&#10;https://example.org"></textarea>
+            </div>
+            <div class="sync-inline-row">
+              <label class="sync-switch-row" style="flex:1"><input type="checkbox" id="syncFirstUrlCurrent" checked><span>首个网址在当前标签页打开</span></label>
+              <button class="btn small primary" type="button" id="syncOpenUrlsBtn">打开</button>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
     <div class="foot">
