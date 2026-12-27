@@ -1089,6 +1089,18 @@ if ($("syncCenterBtn")) $("syncCenterBtn").onclick = async () => {
   await refreshSyncModal();
   openModal("syncMask");
 };
+if ($("syncUnifyBtn")) $("syncUnifyBtn").onclick = async () => {
+  const ids = selectedSyncWindowIds(true);
+  try {
+    const sx = Math.round(window.screen?.availLeft ?? 0);
+    const sy = Math.max(25, Math.round(window.screen?.availTop ?? 28));
+    const sw = Math.round(window.screen?.availWidth || 1728);
+    const sh = Math.max(480, Math.round(window.screen?.availHeight || 1020));
+    const res = await api("/windows/arrange", { method: "POST", body: JSON.stringify({ layout: "unify", profile_ids: ids, screen_x: sx, screen_y: sy, screen_width: sw, screen_height: sh }) });
+    const sizes = [...new Set((res.items || []).filter((i) => i.ok).map((i) => `${i.bounds.width}x${i.bounds.height}`))];
+    toast(`已统一 ${res.count} 个窗口大小${sizes.length ? "（" + sizes.join("/") + "）" : ""}`);
+  } catch (err) { toast(err.message, true); }
+};
 $("syncTileGridBtn").onclick = async () => {
   const ids = selectedSyncWindowIds(true);
   try {

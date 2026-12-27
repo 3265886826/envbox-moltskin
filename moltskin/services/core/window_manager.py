@@ -33,6 +33,20 @@ def compute_window_bounds(
     g = max(0, min(40, int(gap)))
     mode = (layout or "grid").strip().lower()
 
+    if mode == "unify":
+        # Same size for every window (grid cell), cascaded so title bars
+        # stay visible; measured-equal by construction.
+        cols = max(1, min(math.ceil(math.sqrt(n)), n))
+        rows = math.ceil(n / cols)
+        win_w = max(360, (sw - g * (cols + 1)) // cols)
+        win_h = max(300, (sh - g * (rows + 1)) // rows)
+        return [
+            {"left": sx + g + (idx % cols) * (win_w + g),
+             "top": sy + g + (idx // cols) * (win_h + g),
+             "width": win_w, "height": win_h}
+            for idx in range(n)
+        ]
+
     if mode == "cascade":
         win_w = max(520, min(1280, int(sw * 0.68)))
         win_h = max(420, min(860, int(sh * 0.74)))
@@ -413,6 +427,26 @@ _MASTER_CAPTURE_JS = """
       }
       return '';
     };
+    document.addEventListener('contextmenu', (e) => {
+      if (!e.isTrusted) return;
+      push({
+        type: 'contextmenu',
+        rx: e.clientX / Math.max(1, window.innerWidth),
+        ry: e.clientY / Math.max(1, window.innerHeight),
+      });
+    }, true);
+
+    let wheelTimer = null, wheelAcc = 0;
+    document.addEventListener('wheel', (e) => {
+      if (!e.isTrusted) return;
+      wheelAcc += e.deltaY || 0;
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(() => {
+        if (wheelAcc) push({ type: 'wheel', delta_y: Math.round(wheelAcc) });
+        wheelAcc = 0;
+      }, 120);
+    }, { capture: true, passive: true });
+
     document.addEventListener('click', (e) => {
       if (!e.isTrusted) return;
       const target = e.target && e.target.closest ? (e.target.closest('button,a,input,textarea,select,[role="button"],label') || e.target) : e.target;
@@ -583,6 +617,21 @@ class SynchronizerManager:
                 humanize_input=True,
                 speed=1.6,
             )
+        elif kind == "contextmenu":
+            with cdp.CDPBrowserSession(follower_dir, timeout=4.0) as s:
+                sid, _ = s.attach_page()
+                vp = s.eval_isolated(sid, "({w: window.innerWidth || 1280, h: window.innerHeight || 800})") or {"w": 1280, "h": 800}
+            cdp.click(
+                follower_dir,
+                x=float(ev.get("rx", 0.5)) * float(vp["w"]),
+                y=float(ev.get("ry", 0.5)) * float(vp["h"]),
+                button="right",
+                humanize_input=True,
+                speed=1.6,
+            )
+        elif kind == "wheel":
+            cdp.scroll(follower_dir, delta_y=float(ev.get("delta_y") or 0),
+                       humanize_input=True, speed=1.6)
         elif kind == "scroll_to":
             y = float(ev.get("y", 0))
             with cdp.CDPBrowserSession(follower_dir, timeout=4.0) as s:
@@ -635,9 +684,9 @@ class SynchronizerManager:
 
             for ev in polled.get("events") or []:
                 t = ev.get("type")
-                if t == "click" and sync_clicks:
+                if t in ("click", "contextmenu") and sync_clicks:
                     batch.append(ev)
-                elif t == "scroll_to" and sync_scroll:
+                elif t in ("scroll_to", "wheel") and sync_scroll:
                     batch.append(ev)
                 elif t in ("fill", "key") and sync_kb:
                     batch.append(ev)
