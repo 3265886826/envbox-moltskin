@@ -76,18 +76,27 @@ jobs:
           $p1=Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
           if ($p1.ExitCode -ne 0) { throw "first install exit $($p1.ExitCode)" }
           if (-not (Test-Path "$app\EnvBox.exe")) { throw "installed EnvBox.exe missing" }
-          # Background process holding install files (panel pythonw stand-in)
-          $own=Start-Process "$app\python\pythonw.exe" -ArgumentList "-c","import time;time.sleep(600)" -PassThru
+          # Background process holding install files (panel pythonw stand-in).
+          # pythonw.exe is a launcher stub that spawns the real interpreter, so
+          # record the real pid from inside each sleeper.
+          $sleeper="import os,time;open(os.environ['PIDFILE'],'w').write(str(os.getpid()));time.sleep(600)"
+          $env:PIDFILE="$PWD\own.pid"
+          Start-Process "$app\python\pythonw.exe" -ArgumentList "-c",$sleeper
           # Unrelated pythonw outside install dir must survive
           $pyDir=Split-Path (Get-Command python).Source
-          $other=Start-Process "$pyDir\pythonw.exe" -ArgumentList "-c","import time;time.sleep(600)" -PassThru
-          Start-Sleep 2
+          $env:PIDFILE="$PWD\other.pid"
+          Start-Process "$pyDir\pythonw.exe" -ArgumentList "-c",$sleeper
+          Start-Sleep 3
+          $ownId=[int](Get-Content "$PWD\own.pid")
+          $otherId=[int](Get-Content "$PWD\other.pid")
+          if (-not (Get-Process -Id $ownId -ErrorAction SilentlyContinue)) { throw "own sleeper did not start" }
+          if (-not (Get-Process -Id $otherId -ErrorAction SilentlyContinue)) { throw "other sleeper did not start" }
           $p2=Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
           if ($p2.ExitCode -ne 0) { throw "overwrite install exit $($p2.ExitCode)" }
           Start-Sleep 1
-          if (Get-Process -Id $own.Id -ErrorAction SilentlyContinue) { throw "own pythonw still running after overwrite install" }
-          if (-not (Get-Process -Id $other.Id -ErrorAction SilentlyContinue)) { throw "unrelated pythonw was killed" }
-          Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
+          if (Get-Process -Id $ownId -ErrorAction SilentlyContinue) { throw "own pythonw still running after overwrite install" }
+          if (-not (Get-Process -Id $otherId -ErrorAction SilentlyContinue)) { throw "unrelated pythonw was killed" }
+          Stop-Process -Id $otherId -Force -ErrorAction SilentlyContinue
           Write-Host "overwrite install OK: own process stopped, unrelated process untouched"
       - uses: actions/upload-artifact@v4
         with:
