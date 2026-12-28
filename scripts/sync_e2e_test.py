@@ -39,12 +39,12 @@ def api(method, path, payload=None, token=""):
     req = urllib.request.Request(BASE + path, method=method,
         data=json.dumps(payload).encode() if payload is not None else None,
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
-    for attempt in range(4):
+    for attempt in range(8):
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
-            if e.code not in (502, 503, 504) or attempt == 3: raise
+            if e.code not in (502, 503, 504) or attempt == 7: raise
             print("api retry", method, path, e.code, flush=True); time.sleep(3)
 
 
