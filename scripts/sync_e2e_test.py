@@ -39,8 +39,13 @@ def api(method, path, payload=None, token=""):
     req = urllib.request.Request(BASE + path, method=method,
         data=json.dumps(payload).encode() if payload is not None else None,
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read() or b"{}")
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            if e.code not in (502, 503, 504) or attempt == 3: raise
+            print("api retry", method, path, e.code, flush=True); time.sleep(3)
 
 
 def ev(pid, expr, token):
@@ -142,7 +147,7 @@ def main():
             pid = (d.get("data") or d)["id"]; ids.append(pid)
             api("POST", f"/api/v1/profiles/{pid}/launch", {}, token)
             print("launched", name, pid, flush=True)
-        time.sleep(5)
+        time.sleep(10)
         for pid in ids:
             api("POST", f"/api/v1/profiles/{pid}/pages/navigate", {"url": page_url}, token)
         time.sleep(3)
