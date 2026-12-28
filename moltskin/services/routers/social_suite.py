@@ -496,6 +496,7 @@ def synchronizer_start(payload: dict[str, Any]):
             sync_clicks=bool(payload.get("sync_clicks", True)),
             sync_scroll=bool(payload.get("sync_scroll", True)),
             sync_keyboard=bool(payload.get("sync_keyboard", True)),
+            sync_mode=str(payload.get("sync_mode") or "original"),
             delay_click=payload.get("delay_click", False),
             delay_input=payload.get("delay_input", False),
             text=str(payload.get("text") or ""),

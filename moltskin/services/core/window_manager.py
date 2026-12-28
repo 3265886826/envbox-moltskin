@@ -510,7 +510,7 @@ _MASTER_CAPTURE_JS = """
     }, true);
     document.addEventListener('keydown', (e) => {
       if (!e.isTrusted) return;
-      if (['Enter', 'Escape', 'Tab'].includes(e.key)) {
+      if (['Enter', 'Escape', 'Tab', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
         push({ type: 'key', key: e.key });
       }
     }, true);
@@ -711,6 +711,7 @@ class SynchronizerManager:
         self._sync_clicks: bool = True
         self._sync_scroll: bool = True
         self._sync_keyboard: bool = True
+        self._sync_mode: str = "original"
         self._delay_click: Any = False
         self._delay_input: Any = False
         self._replicated_count: int = 0
@@ -818,6 +819,7 @@ class SynchronizerManager:
                     sync_clicks=remembered.get("sync_clicks", True),
                     sync_scroll=remembered.get("sync_scroll", True),
                     sync_keyboard=remembered.get("sync_keyboard", True),
+                    sync_mode=remembered.get("sync_mode", "original"),
                     delay_click=remembered.get("delay_click", False),
                     delay_input=remembered.get("delay_input", False),
                     text=remembered.get("text", ""),
@@ -871,6 +873,8 @@ class SynchronizerManager:
                 "sync_clicks": self._sync_clicks,
                 "sync_scroll": self._sync_scroll,
                 "sync_keyboard": self._sync_keyboard,
+                "sync_mode": self._sync_mode,
+                "sync_mode_label": "原版同步（页面级，稳定）" if self._sync_mode == "original" else "全窗口同步（实验）",
                 "delay_click": self._delay_click,
                 "delay_input": self._delay_input,
                 "replicated_events": self._replicated_count + win32_sync.engine.replicated,
@@ -889,6 +893,7 @@ class SynchronizerManager:
                     "number_max": remembered.get("number_max"),
                     "delay_click": remembered.get("delay_click", False),
                     "delay_input": remembered.get("delay_input", False),
+                    "sync_mode": remembered.get("sync_mode", "original"),
                 },
                 "last_url": self._last_url,
                 "last_error": self._last_error,
@@ -906,12 +911,14 @@ class SynchronizerManager:
         sync_clicks: bool = True,
         sync_scroll: bool = True,
         sync_keyboard: bool = True,
+        sync_mode: str = "original",
         delay_click: Any = False,
         delay_input: Any = False,
         text: str = "",
         number_min: Any = None,
         number_max: Any = None,
     ) -> dict[str, Any]:
+        sync_mode = "full" if str(sync_mode).lower() in ("full", "win32", "experiment") else "original"
         clean_followers = [fid for fid in dict.fromkeys(follower_ids) if fid and fid != master_id]
         if not master_id or not clean_followers:
             raise ValueError("开启同步器需要指定 1 个主控窗口和至少 1 个被控窗口")
@@ -920,7 +927,7 @@ class SynchronizerManager:
             master_id=master_id, follower_ids=clean_followers,
             dir_resolver=dir_resolver, sync_url=sync_url,
             sync_clicks=sync_clicks, sync_scroll=sync_scroll,
-            sync_keyboard=sync_keyboard, delay_click=delay_click,
+            sync_keyboard=sync_keyboard, sync_mode=sync_mode, delay_click=delay_click,
             delay_input=delay_input, text=text,
             number_min=number_min, number_max=number_max)
         self.ensure_hotkeys()
@@ -932,6 +939,7 @@ class SynchronizerManager:
             self._sync_clicks = sync_clicks
             self._sync_scroll = sync_scroll
             self._sync_keyboard = sync_keyboard
+            self._sync_mode = sync_mode
             self._delay_click = delay_click
             self._delay_input = delay_input
             self._replicated_count = 0
@@ -960,9 +968,15 @@ class SynchronizerManager:
                 follower_pids.append(pid)
                 if fdir is not None:
                     self._pid_dirs[int(pid)] = Path(fdir)
-        win32_sync.engine.page_handler = self._page_input_dispatch
         win32_error: str | None = None
-        if sys.platform == "win32":
+        if sync_mode != "full":
+            # 原版同步：彻底关 Win32 钩子，避免与页面 CDP 同步打架
+            # （右键菜单错乱/双投递）。页面点击/右键/滚轮/输入/网址
+            # 走原版 JS 捕获 + CDP 回放；标签栏/工具栏菜单不同步。
+            win32_sync.engine.page_handler = None
+            win32_sync.engine.stop()
+        elif sys.platform == "win32":
+            win32_sync.engine.page_handler = self._page_input_dispatch
             if master_pid and follower_pids:
                 if not win32_sync.engine.start(
                         master_pid, follower_pids,

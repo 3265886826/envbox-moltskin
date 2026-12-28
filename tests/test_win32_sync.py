@@ -317,3 +317,22 @@ def test_cdp_mouse_params_click_wheel_drag():
     r = cdp_mouse_params({"type": "mouseReleased", "rx": 0, "ry": 0,
                           "button": "right"}, 1000, 800)
     assert r["buttons"] == 0 and r["clickCount"] == 1
+
+
+def test_original_sync_mode_default_no_win32(monkeypatch, tmp_path):
+    from moltskin.services.core import window_manager as wm
+    stopped = []
+    monkeypatch.setattr(wm.win32_sync.engine, "stop", lambda: stopped.append(1))
+    monkeypatch.setattr(wm.win32_sync.engine, "start",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("win32 must not start")))
+    mgr = wm.SynchronizerManager()
+    monkeypatch.setattr(mgr, "ensure_hotkeys", lambda: {})
+    st = mgr.start("m", ["f"], lambda pid: tmp_path)
+    assert st["sync_mode"] == "original"
+    assert "原版同步" in st["sync_mode_label"]
+    assert stopped
+    mgr.stop()
+    # contextmenu passes filter in original (win32 inactive) mode
+    ev = [{"type": "contextmenu", "rx": 0.5, "ry": 0.5},
+          {"type": "key", "key": "ArrowDown"}]
+    assert filter_sync_batch(ev, win32_active=False) == ev

@@ -1469,6 +1469,11 @@
           <strong id="syncStateBadge">实时主从同步：未开启</strong>
           <div class="hint" id="syncStateSub">主窗口操作同步到被控窗口。建议先统一大小再启动同步。</div>
         </div>
+        <div class="sync-opt-row" aria-label="同步模式">
+          <span class="dim">同步模式</span>
+          <label><input type="radio" name="syncMode" value="original" checked>原版同步（页面级，稳定）</label>
+          <label><input type="radio" name="syncMode" value="full">全窗口同步（实验）</label>
+        </div>
         <div class="sync-opt-row" aria-label="同步项勾选">
           <span class="dim">同步项</span>
           <label><input type="checkbox" id="syncOptUrl" checked>网址跳转</label>

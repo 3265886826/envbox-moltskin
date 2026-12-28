@@ -258,7 +258,7 @@ def test_start_hook_failure_falls_back_to_cdp_with_reason(monkeypatch, tmp_path)
     monkeypatch.setattr(win32_sync.engine, "start", fake_engine_start)
     monkeypatch.setattr(win32_sync.engine, "stop", lambda: None)
     status = manager.start("pf_1", ["pf_2"], lambda pid: tmp_path / pid,
-                           delay_click=True, text="hi", number_min=1, number_max=2)
+                           sync_mode="full", delay_click=True, text="hi", number_min=1, number_max=2)
     assert status["active"] is True  # CDP synchronizer still runs
     assert status["win32_sync"] is False
     assert status["win32"]["hook_ok"] is False

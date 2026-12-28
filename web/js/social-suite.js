@@ -1086,13 +1086,19 @@ function renderSyncStatus(st) {
   $("syncStateBadge").textContent = st.active
     ? `实时主从同步：运行中（主控 1 + 被控 ${(st.follower_profile_ids || []).length}）`
     : "实时主从同步：未开启";
-  const parts = [`已同步 ${st.replicated_events || 0} 次`];
+  const modeLabel = st.sync_mode_label || (st.sync_mode === "full" ? "全窗口同步（实验）" : "原版同步（页面级，稳定）");
+  const parts = [`模式：${modeLabel}`, `已同步 ${st.replicated_events || 0} 次`];
+  if (st.active && st.sync_mode !== "full") {
+    const sc = st.sync_counters || {};
+    parts.push(`页面点击${sc.applied_click || 0} 右键${sc.applied_contextmenu || 0}/${sc.captured_contextmenu || 0} 滚轮${sc.applied_wheel || 0} 输入${sc.applied_fill || 0}`);
+    parts.push("标签栏/工具栏菜单不同步，右键菜单项请用方向键+回车");
+  }
   if (st.win32_hook_ok === true) parts.push("钩子：正常");
   else if (st.win32_hook_ok === false) parts.push(`钩子：异常${st.win32_error ? "（" + st.win32_error + "）" : ""}`);
   else if (st.win32_error) parts.push(`钩子错误：${st.win32_error}`);
   const w = st.win32 || {};
   const c = w.counters || {};
-  if (st.active) {
+  if (st.active && st.sync_mode === "full") {
     parts.push(`捕获${(c.captured_mouse || 0) + (c.captured_key || 0)} 投递${c.posted || 0} 过滤${c.filtered || 0}${w.last_drop_reason ? "(" + w.last_drop_reason + ")" : ""} 页面点击${c.page_cdp_ok || 0}/${(c.page_cdp_ok || 0) + (c.page_cdp_fail || 0)} 滚轮${c.wheel_cdp_ok || 0}/${(c.wheel_cdp_ok || 0) + (c.wheel_cdp_fail || 0)} 菜单${c.menu_click_verified || 0}/${c.menu_click_sent || 0}${c.menu_popup_not_found ? " 菜单未找到" + c.menu_popup_not_found : ""}${c.menu_click_still_open ? " 菜单未关" + c.menu_click_still_open : ""}`);
     parts.push(`主控HWND${w.master_hwnd_found ? "✓" : "✗"} 被控HWND${w.follower_hwnds_found || 0}/${w.follower_hwnds_total || 0} 钩子重装${w.hook_reinstalls || 0}`);
   }
@@ -1169,6 +1175,13 @@ function syncSelectAllUi() {
 }
 
 async function refreshSyncModal() {
+  try {
+    const savedMode = localStorage.getItem("duobox-sync-mode") || "original";
+    document.querySelectorAll('input[name="syncMode"]').forEach((r) => {
+      r.checked = r.value === savedMode;
+      r.onchange = () => { try { localStorage.setItem("duobox-sync-mode", r.value); } catch (_) {} };
+    });
+  } catch (_) {}
   const running = state.profiles.filter((p) => p.status === "running");
   let syncStatus = { active: false, master_profile_id: "", follower_profile_ids: [], replicated_events: 0 };
   try { syncStatus = await api("/synchronizer/status"); } catch (_) {}
@@ -1268,6 +1281,7 @@ function syncStartPayload() {
     sync_clicks: $("syncOptClick").checked,
     sync_scroll: $("syncOptScroll").checked,
     sync_keyboard: $("syncOptKey").checked,
+    sync_mode: document.querySelector('input[name="syncMode"]:checked')?.value || "original",
     /* 供全局热键（Ctrl+Alt+F/G 等）使用的当前文本管理设置 */
     delay_click: $("syncDelayClick").checked,
     delay_input: $("syncDelayInput").checked,
