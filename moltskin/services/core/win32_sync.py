@@ -1746,6 +1746,19 @@ class Win32SyncEngine:
                                 self._count("key_to_menu")
                         posted = self._post(u, target, msg, vk,
                                             key_lparam(scan, extended, down)) or posted
+                        if accelerator and not menu_open and self.key_handler is not None:
+                            # PostMessage F12/accelerators are ignored by
+                            # Chrome UI; CDP dispatchKeyEvent reaches the
+                            # browser accelerator handling (e2e-verified).
+                            try:
+                                ok = bool(self.key_handler(pid, {
+                                    "msg": msg, "vk": vk, "scan": scan,
+                                    "extended": extended, "down": down,
+                                    "shift": shift, "ctrl": ctrl, "alt": alt,
+                                    "caps": caps}))
+                            except Exception:
+                                ok = False
+                            self._count("accel_cdp_ok" if ok else "accel_cdp_fail")
                         if down and not ctrl and not alt and not menu_open and not accelerator:
                             ch = char_for(vk, shift, caps)
                             # Printable chars only: Enter/Backspace/Tab/Esc

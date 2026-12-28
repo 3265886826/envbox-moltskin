@@ -214,6 +214,7 @@ def main():
         def devtools():
             pages = api("GET", f"/api/v1/profiles/{slave}/pages", token=token)
             s = json.dumps(pages)
+            print("slave pages:", s[:400], flush=True)
             return "devtools" in s.lower() or None
         check("f12_devtools", devtools)
         status = api("GET", "/api/v1/synchronizer/status", token=token)["data"]
