@@ -99,6 +99,11 @@ jobs:
           if (-not (Get-Process -Id $otherId -ErrorAction SilentlyContinue)) { throw "unrelated pythonw was killed" }
           Stop-Process -Id $otherId -Force -ErrorAction SilentlyContinue
           Write-Host "overwrite install OK: own process stopped, unrelated process untouched"
+      - name: Sync E2E (installed app, SendInput master -> follower)
+        shell: pwsh
+        run: |
+          python scripts/sync_e2e_test.py
+          if ($LASTEXITCODE -ne 0) { Get-Content e2e-panel.log -Tail 60 -ErrorAction SilentlyContinue; throw "sync e2e failed" }
       - uses: actions/upload-artifact@v4
         with:
           name: DuoBox-1.0.30-Setup
