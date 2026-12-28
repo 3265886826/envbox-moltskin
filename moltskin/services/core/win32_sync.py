@@ -1013,7 +1013,7 @@ class Win32SyncEngine:
             try:
                 if code >= 0 and gen == self._generation:
                     s = ctypes.cast(lp, ctypes.POINTER(MSLL)).contents
-                    if not (s.flags & 0x01):  # LLMHF_INJECTED
+                    if not (s.flags & 0x01) or int(s.extra) == 0xD00B5EED:  # injected ignored except e2e marker
                         msg = int(wp)
                         if msg == WM_MOUSEMOVE:
                             # Throttle hover by event timestamp (no clock
@@ -1036,7 +1036,7 @@ class Win32SyncEngine:
                 if code >= 0 and gen == self._generation:
                     s = ctypes.cast(lp, ctypes.POINTER(KBDLL)).contents
                     msg = int(wp)
-                    if (not (s.flags & 0x10)  # LLKHF_INJECTED
+                    if ((not (s.flags & 0x10) or int(s.extra) == 0xD00B5EED)  # injected ignored except e2e marker
                             and msg in (WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP)
                             and int(s.vkCode) != VK_PROCESSKEY):
                         self._count("captured_key")

@@ -70,10 +70,10 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 
 class MOUSEINPUT(ctypes.Structure):
     _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
-                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
 class KEYBDINPUT(ctypes.Structure):
     _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
 class INPUT(ctypes.Structure):
     class U(ctypes.Union):
         _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
@@ -86,10 +86,10 @@ def send(*inputs):
         raise OSError(f"SendInput {n}/{len(inputs)} err={ctypes.get_last_error()}")
 
 def mouse(flags, data=0):
-    i = INPUT(); i.type = 0; i.u.mi.dwFlags = flags; i.u.mi.mouseData = data; return i
+    i = INPUT(); i.type = 0; i.u.mi.dwFlags = flags; i.u.mi.mouseData = data; i.u.mi.dwExtraInfo = 0xD00B5EED; return i
 
 def key(vk, up=False):
-    i = INPUT(); i.type = 1; i.u.ki.wVk = vk; i.u.ki.dwFlags = 2 if up else 0; return i
+    i = INPUT(); i.type = 1; i.u.ki.wVk = vk; i.u.ki.dwFlags = 2 if up else 0; i.u.ki.dwExtraInfo = 0xD00B5EED; return i
 
 def move_click(x, y, right=False):
     user32.SetCursorPos(x, y); time.sleep(0.3)
@@ -107,7 +107,7 @@ def set_clipboard(text):
     p = k32.GlobalLock(h)
     ctypes.memmove(p, buf, ctypes.sizeof(buf))
     k32.GlobalUnlock(ctypes.c_void_p(h))
-    user32.SetClipboardData(CF_UNICODETEXT, h); user32.CloseClipboard()
+    user32.SetClipboardData.argtypes=[ctypes.c_uint, ctypes.c_void_p]; user32.SetClipboardData(CF_UNICODETEXT, ctypes.c_void_p(h)); user32.CloseClipboard()
 
 def windows_of_pid(pid):
     out = []
