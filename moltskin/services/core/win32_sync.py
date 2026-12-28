@@ -1303,6 +1303,39 @@ class Win32SyncEngine:
         self._count("menu_real_click" if ok else "menu_real_click_fail")
         return ok
 
+
+    def _real_accelerator(self, u, slave_hwnd: int, vk: int, ctrl: bool, shift: bool) -> bool:
+        """F12 / Ctrl+Shift+I: PostMessage and CDP both ignored by Chrome
+        UI (e2e-verified). Briefly foreground follower, SendInput the
+        combo (injected, hook ignores -> no loop), restore master."""
+        import ctypes
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort),
+                        ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong),
+                        ("dwExtraInfo", ctypes.c_size_t)]
+        class _U(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_ulong), ("u", _U)]
+        def send(v, up=False):
+            inp = INPUT(); inp.type = 1
+            inp.u.ki = KEYBDINPUT(v, 0, 2 if up else 0, 0, 0)
+            return int(u.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))) == 1
+        try:
+            u.SetForegroundWindow(slave_hwnd); time.sleep(0.15)
+            ok = True
+            if ctrl: ok = send(0x11) and ok
+            if shift: ok = send(0x10) and ok
+            ok = send(vk) and ok; time.sleep(0.05); ok = send(vk, True) and ok
+            if shift: send(0x10, True)
+            if ctrl: send(0x11, True)
+            time.sleep(0.2)
+        finally:
+            if self._master_hwnd:
+                u.SetForegroundWindow(self._master_hwnd)
+        self._count("accel_real_ok" if ok else "accel_real_fail")
+        return ok
+
     def _replay_menu_click(self, pid: int, rel_x: int, rel_y: int,
                            menu_w: int, menu_h: int, down_msg: int = WM_LBUTTONDOWN) -> None:
         up_msg = {WM_LBUTTONDOWN: WM_LBUTTONUP, WM_RBUTTONDOWN: WM_RBUTTONUP,
@@ -1759,6 +1792,8 @@ class Win32SyncEngine:
                             except Exception:
                                 ok = False
                             self._count("accel_cdp_ok" if ok else "accel_cdp_fail")
+                        if down and not menu_open and (vk == 0x7B or (ctrl and shift and vk in (0x49, 0x4A))):
+                            self._real_accelerator(u, slave, vk, ctrl, shift)
                         if down and not ctrl and not alt and not menu_open and not accelerator:
                             ch = char_for(vk, shift, caps)
                             # Printable chars only: Enter/Backspace/Tab/Esc
