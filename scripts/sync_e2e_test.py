@@ -49,14 +49,20 @@ def api(method, path, payload=None, token=""):
 
 
 def ev(pid, expr, token):
-    d = api("POST", f"/api/v1/profiles/{pid}/pages/evaluate", {"expression": expr}, token)
-    data = d.get("data", d)
-    if isinstance(data, dict):
-        for k in ("value", "result"):
-            if k in data:
-                v = data[k]
-                return v.get("value") if isinstance(v, dict) else v
-    return data
+    wrapped = f"JSON.stringify((()=>{{const v=({expr});return v===undefined?null:v}})())"
+    d = api("POST", f"/api/v1/profiles/{pid}/pages/evaluate", {"expression": wrapped}, token)
+    print("ev raw:", json.dumps(d)[:300], flush=True)
+    def find(o):
+        if isinstance(o, str):
+            try: return json.loads(o)
+            except Exception: return o
+        if isinstance(o, dict):
+            for k in ("value", "result", "data"):
+                if k in o:
+                    r = find(o[k])
+                    if r is not None: return r
+        return None
+    return find(d)
 
 
 # ---- Win32 SendInput ----
