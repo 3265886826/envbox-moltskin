@@ -593,7 +593,7 @@ wheels = [
 
 [[package]]
 name = "moltskin"
-version = "1.0.30"
+version = "1.0.31"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
