@@ -100,10 +100,13 @@ def set_clipboard(text):
     CF_UNICODETEXT = 13
     user32.OpenClipboard(None); user32.EmptyClipboard()
     buf = ctypes.create_unicode_buffer(text)
-    h = ctypes.WinDLL("kernel32").GlobalAlloc(0x0042, ctypes.sizeof(buf))
-    p = ctypes.WinDLL("kernel32").GlobalLock(h)
+    k32 = ctypes.WinDLL("kernel32")
+    k32.GlobalAlloc.restype = ctypes.c_void_p; k32.GlobalLock.restype = ctypes.c_void_p
+    k32.GlobalLock.argtypes = [ctypes.c_void_p]
+    h = k32.GlobalAlloc(0x0042, ctypes.sizeof(buf))
+    p = k32.GlobalLock(h)
     ctypes.memmove(p, buf, ctypes.sizeof(buf))
-    ctypes.WinDLL("kernel32").GlobalUnlock(h)
+    k32.GlobalUnlock(ctypes.c_void_p(h))
     user32.SetClipboardData(CF_UNICODETEXT, h); user32.CloseClipboard()
 
 def windows_of_pid(pid):
@@ -179,7 +182,10 @@ def main():
                         "return {x:screenX+(outerWidth-innerWidth)/2+r.x+r.width/2,"
                         "y:screenY+(outerHeight-innerHeight)+r.y+r.height/2}})()")
         print("btn screen xy", btn, flush=True)
+        print("foreground:", user32.GetForegroundWindow(), "master hwnd:", hwnd, flush=True)
         move_click(*btn)
+        print("master clicks:", ev(master, "window.__clicks", token), flush=True)
+        print("counters after click:", json.dumps(api("GET", "/api/v1/synchronizer/status", token=token)["data"].get("win32"))[:600], flush=True)
         check("click", lambda: ev(slave, "window.__clicks", token))
         # wheel over page center
         user32.SetCursorPos(btn[0] + 200, btn[1] + 200); time.sleep(0.3)
