@@ -1099,7 +1099,7 @@ function renderSyncStatus(st) {
   const w = st.win32 || {};
   const c = w.counters || {};
   if (st.active && st.sync_mode === "full") {
-    parts.push(`捕获${(c.captured_mouse || 0) + (c.captured_key || 0)} 投递${c.posted || 0} 过滤${c.filtered || 0}${w.last_drop_reason ? "(" + w.last_drop_reason + ")" : ""} 页面点击${c.page_cdp_ok || 0}/${(c.page_cdp_ok || 0) + (c.page_cdp_fail || 0)} 滚轮${c.wheel_cdp_ok || 0}/${(c.wheel_cdp_ok || 0) + (c.wheel_cdp_fail || 0)} 菜单${c.menu_click_verified || 0}/${c.menu_click_sent || 0}${c.menu_popup_not_found ? " 菜单未找到" + c.menu_popup_not_found : ""}${c.menu_click_still_open ? " 菜单未关" + c.menu_click_still_open : ""}`);
+    parts.push(`捕获${(c.captured_mouse || 0) + (c.captured_key || 0)} 投递${c.posted || 0} 过滤${c.filtered || 0}${w.last_drop_reason ? "(" + w.last_drop_reason + ")" : ""} 页面点击${c.page_cdp_ok || 0}/${(c.page_cdp_ok || 0) + (c.page_cdp_fail || 0)} 滚轮${c.wheel_cdp_ok || 0}/${(c.wheel_cdp_ok || 0) + (c.wheel_cdp_fail || 0)} 按键${c.key_cdp_ok || 0}/${(c.key_cdp_ok || 0) + (c.key_cdp_fail || 0)} 菜单${c.menu_click_verified || 0}/${c.menu_click_sent || 0}${c.menu_popup_not_found ? " 菜单未找到" + c.menu_popup_not_found : ""}${c.menu_click_still_open ? " 菜单未关" + c.menu_click_still_open : ""}`);
     parts.push(`主控HWND${w.master_hwnd_found ? "✓" : "✗"} 被控HWND${w.follower_hwnds_found || 0}/${w.follower_hwnds_total || 0} 钩子重装${w.hook_reinstalls || 0}`);
   }
   if (st.last_error) parts.push(st.last_error);
@@ -1176,7 +1176,7 @@ function syncSelectAllUi() {
 
 async function refreshSyncModal() {
   try {
-    const savedMode = localStorage.getItem("duobox-sync-mode") || "original";
+    const savedMode = localStorage.getItem("duobox-sync-mode") || "full";
     document.querySelectorAll('input[name="syncMode"]').forEach((r) => {
       r.checked = r.value === savedMode;
       r.onchange = () => { try { localStorage.setItem("duobox-sync-mode", r.value); } catch (_) {} };
@@ -1277,11 +1277,9 @@ function syncStartPayload() {
   const payload = {
     master_profile_id: syncMasterId(),
     follower_profile_ids: selectedSyncWindowIds(false),
-    sync_url: $("syncOptUrl").checked,
-    sync_clicks: $("syncOptClick").checked,
-    sync_scroll: $("syncOptScroll").checked,
-    sync_keyboard: $("syncOptKey").checked,
-    sync_mode: document.querySelector('input[name="syncMode"]:checked')?.value || "original",
+    /* 同步项不再可选：网址/点击/滚轮/按键全部同步 */
+    sync_url: true, sync_clicks: true, sync_scroll: true, sync_keyboard: true,
+    sync_mode: document.querySelector('input[name="syncMode"]:checked')?.value || "full",
     /* 供全局热键（Ctrl+Alt+F/G 等）使用的当前文本管理设置 */
     delay_click: $("syncDelayClick").checked,
     delay_input: $("syncDelayInput").checked,

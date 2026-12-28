@@ -738,9 +738,12 @@ class Win32SyncEngine:
         # Set by window_manager (persistent CDP Input.dispatchMouseEvent);
         # when None, page clicks fall back to PostMessage on the main HWND.
         self.page_handler: Callable[[int, dict[str, Any]], bool] | None = None
+        # Keyboard delivery: callable(follower_pid, event_dict) -> bool,
+        # CDP Input.dispatchKeyEvent (all keys incl. F1-F12, Ctrl+C/V).
+        self.key_handler: Callable[[int, dict[str, Any]], bool] | None = None
         # Page-area mouse/wheel belong to the original JS-capture CDP
         # sync; Win32 only replays Chrome UI + menus + keys.
-        self.delegate_page_to_capture: bool = True
+        self.delegate_page_to_capture: bool = False  # v1.0.30: page mouse/wheel direct CDP (NTP has no JS capture)
         # Last-seen master menu rect + monotonic ts (menu closes on
         # mouse-up before the queued click is hit-tested).
         self._menu_cache: tuple[tuple[int, int, int, int], float] | None = None
@@ -1707,6 +1710,33 @@ class Win32SyncEngine:
                         now - self._menu_cache[1] < 2.0
                     if down and vk == 0x1B:  # Esc closes menu
                         self._menu_cache = None
+                    # Browser accelerators (F12 devtools, Ctrl+T/W/N/Tab,
+                    # Alt+arrows...) act on Chrome UI, not the renderer:
+                    # PostMessage to main HWND. Everything else goes CDP
+                    # dispatchKeyEvent so page/omnibox-independent keys,
+                    # F1-F11, Ctrl+C/V/X/A/Z all land; PostMessage+WM_CHAR
+                    # double-typed and shortcuts were swallowed.
+                    accelerator = (
+                        0x70 <= vk <= 0x7B  # F1-F12
+                        or (ctrl and vk in (0x54, 0x57, 0x4E, 0x09, 0x4C, 0x52))
+                        or (alt and vk in (0x25, 0x27, 0x44))
+                        or (ctrl and shift and vk in (0x49, 0x4A, 0x43, 0x54, 0x4E)))
+                    if not menu_open and not accelerator and self.key_handler is not None:
+                        for pid, _slave in slaves:
+                            try:
+                                ok = bool(self.key_handler(pid, {
+                                    "msg": msg, "vk": vk, "scan": scan,
+                                    "extended": extended, "down": down,
+                                    "shift": shift, "ctrl": ctrl, "alt": alt,
+                                    "caps": caps}))
+                            except Exception as exc:  # noqa: BLE001
+                                ok = False
+                                self.last_drop_reason = f"按键CDP投递失败：{exc}"
+                            self._count("key_cdp_ok" if ok else "key_cdp_fail")
+                            posted = ok or posted
+                        if posted:
+                            self.replicated += 1
+                        continue
                     for pid, slave in slaves:
                         target = slave
                         if menu_open:
@@ -1716,7 +1746,7 @@ class Win32SyncEngine:
                                 self._count("key_to_menu")
                         posted = self._post(u, target, msg, vk,
                                             key_lparam(scan, extended, down)) or posted
-                        if down and not ctrl and not alt and not menu_open:
+                        if down and not ctrl and not alt and not menu_open and not accelerator:
                             ch = char_for(vk, shift, caps)
                             # Printable chars only: Enter/Backspace/Tab/Esc
                             # are handled by Chrome from the key-down;

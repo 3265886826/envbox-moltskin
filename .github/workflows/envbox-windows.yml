@@ -41,19 +41,19 @@ jobs:
         run: |
           $pyDir=Split-Path (Get-Command python).Source
           Write-Host "python dir $pyDir runtime $env:RUNTIME_DIR"
-          python chromium/windows_bundle.py $env:RUNTIME_DIR --version 1.0.29 --output dist/DuoBox-1.0.29-Windows-x64 --python $pyDir --launcher release/windows/DuoBox.exe
-          Get-ChildItem dist/DuoBox-1.0.29-Windows-x64 | Select-Object Name
-          if (-not (Test-Path dist/DuoBox-1.0.29-Windows-x64/DuoBox.exe)) { throw "DuoBox.exe missing" }
-          if (-not (Test-Path dist/DuoBox-1.0.29-Windows-x64/Browser/chrome.exe)) { throw "chrome missing" }
-          if (-not (Test-Path dist/DuoBox-1.0.29-Windows-x64/python/pythonw.exe)) { throw "pythonw missing" }
-          if (-not (Test-Path dist/DuoBox-1.0.29-Windows-x64/LICENSE)) { throw "LICENSE missing" }
-          if (Test-Path dist/DuoBox-1.0.29-Windows-x64/web/assets/wechat-group-qr.png) { throw "wechat QR still bundled" }
+          python chromium/windows_bundle.py $env:RUNTIME_DIR --version 1.0.30 --output dist/DuoBox-1.0.30-Windows-x64 --python $pyDir --launcher release/windows/DuoBox.exe
+          Get-ChildItem dist/DuoBox-1.0.30-Windows-x64 | Select-Object Name
+          if (-not (Test-Path dist/DuoBox-1.0.30-Windows-x64/DuoBox.exe)) { throw "DuoBox.exe missing" }
+          if (-not (Test-Path dist/DuoBox-1.0.30-Windows-x64/Browser/chrome.exe)) { throw "chrome missing" }
+          if (-not (Test-Path dist/DuoBox-1.0.30-Windows-x64/python/pythonw.exe)) { throw "pythonw missing" }
+          if (-not (Test-Path dist/DuoBox-1.0.30-Windows-x64/LICENSE)) { throw "LICENSE missing" }
+          if (Test-Path dist/DuoBox-1.0.30-Windows-x64/web/assets/wechat-group-qr.png) { throw "wechat QR still bundled" }
       - name: Smoke test panel API
         shell: pwsh
         run: |
           $env:MOLTSKIN_DATA_DIR="$PWD\dist\smoke-data"
-          $env:MOLTSKIN_CHROMIUM_BINARY="$PWD\dist\DuoBox-1.0.29-Windows-x64\Browser\chrome.exe"
-          $p=Start-Process -FilePath "dist/DuoBox-1.0.29-Windows-x64/python/python.exe" -ArgumentList "-m","uvicorn","moltskin.services.core.main:app","--host","127.0.0.1","--port","18765" -WorkingDirectory "dist/DuoBox-1.0.29-Windows-x64" -PassThru -RedirectStandardOutput smoke.log -RedirectStandardError smoke.err
+          $env:MOLTSKIN_CHROMIUM_BINARY="$PWD\dist\DuoBox-1.0.30-Windows-x64\Browser\chrome.exe"
+          $p=Start-Process -FilePath "dist/DuoBox-1.0.30-Windows-x64/python/python.exe" -ArgumentList "-m","uvicorn","moltskin.services.core.main:app","--host","127.0.0.1","--port","18765" -WorkingDirectory "dist/DuoBox-1.0.30-Windows-x64" -PassThru -RedirectStandardOutput smoke.log -RedirectStandardError smoke.err
           try {
             $ok=$false
             foreach ($i in 1..30) { Start-Sleep 2; try { $r=Invoke-WebRequest "http://127.0.0.1:18765/" -UseBasicParsing -TimeoutSec 3; if ($r.StatusCode -eq 200) { $ok=$true; break } } catch {} }
@@ -66,12 +66,12 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           $iscc="C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          & $iscc "/DAppVersion=1.0.29" "/DBundleDir=$PWD\dist\DuoBox-1.0.29-Windows-x64" "/DOutputDir=$PWD\dist" "release\windows\EnvBoxSetup.iss"
+          & $iscc "/DAppVersion=1.0.30" "/DBundleDir=$PWD\dist\DuoBox-1.0.30-Windows-x64" "/DOutputDir=$PWD\dist" "release\windows\EnvBoxSetup.iss"
           Get-ChildItem dist/*.exe | Select-Object Name,Length
       - name: Overwrite install kills own processes only
         shell: pwsh
         run: |
-          $setup="$PWD\dist\DuoBox-1.0.29-Setup-x64.exe"
+          $setup="$PWD\dist\DuoBox-1.0.30-Setup-x64.exe"
           $app="$env:LOCALAPPDATA\EnvBoxMoltskin"
           $p1=Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
           if ($p1.ExitCode -ne 0) { throw "first install exit $($p1.ExitCode)" }
@@ -101,6 +101,6 @@ jobs:
           Write-Host "overwrite install OK: own process stopped, unrelated process untouched"
       - uses: actions/upload-artifact@v4
         with:
-          name: DuoBox-1.0.29-Setup
-          path: dist/DuoBox-1.0.29-Setup-x64.exe
+          name: DuoBox-1.0.30-Setup
+          path: dist/DuoBox-1.0.30-Setup-x64.exe
           retention-days: 7

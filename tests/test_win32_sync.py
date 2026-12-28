@@ -271,14 +271,15 @@ def test_classify_and_page_relative():
     assert page_relative(-5, 50, 1000, 912, 112) == (0.0, 0.0)
 
 
-def test_filter_sync_batch_win32_active_keeps_original_page_sync():
-    # Original Moltskin JS-capture page sync must not be suppressed by
-    # the Win32 UI hook; only keys are delegated to the hook.
+def test_filter_sync_batch_win32_active_only_ime_fill():
+    # v1.0.30: hook delivers page click/wheel/right-click direct via CDP
+    # (JS capture cannot install on NTP and would double-fire); only
+    # committed IME text still comes from capture.
     events = [{"type": "click"}, {"type": "wheel", "delta_y": 100},
-              {"type": "move"}, {"type": "fill", "value": "x"},
-              {"type": "key", "key": "Enter"}]
+              {"type": "contextmenu"}, {"type": "move"},
+              {"type": "fill", "value": "x"}, {"type": "key", "key": "Enter"}]
     batch = filter_sync_batch(events, win32_active=True)
-    assert [e["type"] for e in batch] == ["click", "wheel", "fill"]
+    assert [e["type"] for e in batch] == ["fill"]
 
 
 def test_filter_sync_batch_fallback_coalesces_and_drops_move():
@@ -327,12 +328,39 @@ def test_original_sync_mode_default_no_win32(monkeypatch, tmp_path):
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("win32 must not start")))
     mgr = wm.SynchronizerManager()
     monkeypatch.setattr(mgr, "ensure_hotkeys", lambda: {})
-    st = mgr.start("m", ["f"], lambda pid: tmp_path)
+    st = mgr.start("m", ["f"], lambda pid: tmp_path, sync_mode="original",
+                   sync_clicks=False, sync_keyboard=False)
     assert st["sync_mode"] == "original"
     assert "原版同步" in st["sync_mode_label"]
+    # 同步项不可选：传 false 也强制全同步
+    assert st["sync_clicks"] and st["sync_keyboard"] and st["sync_scroll"]
     assert stopped
     mgr.stop()
     # contextmenu passes filter in original (win32 inactive) mode
     ev = [{"type": "contextmenu", "rx": 0.5, "ry": 0.5},
           {"type": "key", "key": "ArrowDown"}]
     assert filter_sync_batch(ev, win32_active=False) == ev
+
+
+def test_cdp_key_params_fkeys_and_edit_commands():
+    from moltskin.services.core.window_manager import cdp_key_params
+    f12 = cdp_key_params({"vk": 0x7B, "down": True})
+    assert f12["key"] == "F12" and f12["windowsVirtualKeyCode"] == 0x7B
+    assert f12["type"] == "rawKeyDown"
+    paste = cdp_key_params({"vk": 0x56, "down": True, "ctrl": True})
+    assert paste["commands"] == ["paste"] and paste["modifiers"] == 2
+    copy = cdp_key_params({"vk": 0x43, "down": True, "ctrl": True})
+    assert copy["commands"] == ["copy"]
+    a = cdp_key_params({"vk": 0x41, "down": True})
+    assert a["type"] == "keyDown" and a["text"] == "a" and a["code"] == "KeyA"
+    up = cdp_key_params({"vk": 0x41, "down": False})
+    assert up["type"] == "keyUp" and "text" not in up
+
+
+def test_sync_opt_checkboxes_removed():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "web/partials/modals-core.html").read_text(encoding="utf-8")
+    js = (root / "web/js/social-suite.js").read_text(encoding="utf-8")
+    assert "syncOpt" not in html and "syncOpt" not in js
+    assert "网址跳转</label>" not in html

@@ -541,8 +541,12 @@ def filter_sync_batch(events: list[dict[str, Any]], *, win32_active: bool,
     batch: list[dict[str, Any]] = []
     for ev in events or []:
         t = ev.get("type")
-        if win32_active and t == "key":
-            continue  # Win32 hook already posts Enter/Escape/Tab
+        if win32_active and t != "fill":
+            # Hook delivers page click/wheel/right-click direct via CDP
+            # and keys via dispatchKeyEvent; JS capture would double-fire
+            # and cannot install on NTP/chrome:// anyway. Only committed
+            # IME text (fill) still comes from capture.
+            continue
         if t in ("click", "contextmenu") and sync_clicks:
             batch.append(ev)
         elif t == "wheel" and sync_scroll:
@@ -607,6 +611,69 @@ def cdp_mouse_params(ev: dict[str, Any], viewport_w: float,
     return params
 
 
+_VK_KEY_NAMES = {
+    0x08: ("Backspace", "Backspace"), 0x09: ("Tab", "Tab"),
+    0x0D: ("Enter", "Enter"), 0x10: ("Shift", "ShiftLeft"),
+    0x11: ("Control", "ControlLeft"), 0x12: ("Alt", "AltLeft"),
+    0x14: ("CapsLock", "CapsLock"), 0x1B: ("Escape", "Escape"),
+    0x20: (" ", "Space"), 0x21: ("PageUp", "PageUp"),
+    0x22: ("PageDown", "PageDown"), 0x23: ("End", "End"),
+    0x24: ("Home", "Home"), 0x25: ("ArrowLeft", "ArrowLeft"),
+    0x26: ("ArrowUp", "ArrowUp"), 0x27: ("ArrowRight", "ArrowRight"),
+    0x28: ("ArrowDown", "ArrowDown"), 0x2D: ("Insert", "Insert"),
+    0x2E: ("Delete", "Delete"), 0x5B: ("Meta", "MetaLeft"),
+    0x5C: ("Meta", "MetaRight"), 0xA0: ("Shift", "ShiftLeft"),
+    0xA1: ("Shift", "ShiftRight"), 0xA2: ("Control", "ControlLeft"),
+    0xA3: ("Control", "ControlRight"), 0xA4: ("Alt", "AltLeft"),
+    0xA5: ("Alt", "AltRight"),
+}
+_EDIT_COMMANDS = {0x43: "copy", 0x58: "cut", 0x56: "paste",
+                  0x41: "selectAll", 0x5A: "undo", 0x59: "redo"}
+
+
+def cdp_key_params(ev: dict[str, Any]) -> dict[str, Any]:
+    """Input.dispatchKeyEvent params for one Win32 key event.
+
+    Covers F1-F12, navigation/edit keys, letters/digits/punct and
+    Ctrl/Alt/Shift combos. Ctrl+C/X/V/A/Z/Y carry CDP edit commands so
+    copy/cut/paste/select-all act in the follower (shared clipboard).
+    """
+    vk = int(ev.get("vk") or 0)
+    down = bool(ev.get("down"))
+    shift, ctrl, alt = bool(ev.get("shift")), bool(ev.get("ctrl")), bool(ev.get("alt"))
+    modifiers = (1 if alt else 0) | (2 if ctrl else 0) | (8 if shift else 0)
+    if 0x70 <= vk <= 0x7B:
+        key = code = f"F{vk - 0x6F}"
+    elif vk in _VK_KEY_NAMES:
+        key, code = _VK_KEY_NAMES[vk]
+    elif 0x41 <= vk <= 0x5A:
+        ch = chr(vk)
+        key = ch if shift else ch.lower()
+        code = f"Key{ch}"
+    elif 0x30 <= vk <= 0x39:
+        key = ")!@#$%^&*("[vk - 0x30] if shift else chr(ord("0") + vk - 0x30)
+        code = f"Digit{vk - 0x30}"
+    elif 0x60 <= vk <= 0x69:
+        key, code = chr(ord("0") + vk - 0x60), f"Numpad{vk - 0x60}"
+    else:
+        key = win32_sync.char_for(vk, shift, bool(ev.get("caps"))) or ""
+        code = ""
+    params: dict[str, Any] = {
+        "type": "rawKeyDown" if down else "keyUp",
+        "modifiers": modifiers,
+        "windowsVirtualKeyCode": vk,
+        "nativeVirtualKeyCode": int(ev.get("scan") or 0),
+        "key": key, "code": code,
+    }
+    if down and ctrl and not alt and vk in _EDIT_COMMANDS:
+        params["commands"] = [_EDIT_COMMANDS[vk]]
+    if down and not ctrl and not alt and len(key) == 1 and ord(key) >= 0x20:
+        params["type"] = "keyDown"
+        params["text"] = key
+        params["unmodifiedText"] = key
+    return params
+
+
 class _FollowerInput:
     """Persistent CDP session dispatching mouse/wheel into one follower.
 
@@ -662,7 +729,11 @@ class _FollowerInput:
                     continue
         page = pick_active_page(pages, visible)
         if page is None:
-            raise cdp.CDPError("NO_PAGE_TARGET", "被控窗口没有可用标签页", 404)
+            # Only workbench (or no page target at all): open an NTP tab
+            # in the follower instead of failing every page dispatch.
+            created = self._session.call(
+                "Target.createTarget", {"url": "chrome://newtab/"})
+            page = {"target_id": created["targetId"], "url": "chrome://newtab/"}
         if str(page["target_id"]) != self._target_id or not self._sid:
             self._sid, _ = self._session.attach_page(str(page["target_id"]))
             self._target_id = str(page["target_id"])
@@ -692,6 +763,21 @@ class _FollowerInput:
                         raise
             return False
 
+    def dispatch_key(self, ev: dict[str, Any]) -> bool:
+        with self._lock:
+            for attempt in range(2):
+                try:
+                    self._ensure_locked()
+                    self._session.call(
+                        "Input.dispatchKeyEvent", cdp_key_params(ev),
+                        session_id=self._sid)
+                    return True
+                except Exception:  # noqa: BLE001
+                    self._close_locked()
+                    if attempt == 1:
+                        raise
+            return False
+
     def eval_active(self, expression: str) -> Any:
         with self._lock:
             self._ensure_locked()
@@ -711,7 +797,7 @@ class SynchronizerManager:
         self._sync_clicks: bool = True
         self._sync_scroll: bool = True
         self._sync_keyboard: bool = True
-        self._sync_mode: str = "original"
+        self._sync_mode: str = "full"
         self._delay_click: Any = False
         self._delay_input: Any = False
         self._replicated_count: int = 0
@@ -756,6 +842,21 @@ class SynchronizerManager:
                 self._last_error = f"页面同步投递失败：{exc}"
             return False
         self._count(f"page_input_ok_{ev.get('type')}")
+        return ok
+
+    def _key_input_dispatch(self, pid: int, ev: dict[str, Any]) -> bool:
+        profile_dir = self._pid_dirs.get(int(pid))
+        if profile_dir is None:
+            self._count("key_input_no_dir")
+            return False
+        try:
+            ok = self._input_for(profile_dir).dispatch_key(ev)
+        except Exception as exc:  # noqa: BLE001
+            self._count("key_input_fail")
+            with self._lock:
+                self._last_error = f"按键同步投递失败：{exc}"
+            return False
+        self._count("key_input_ok")
         return ok
 
     # -- remembered configuration / hotkeys --
@@ -874,7 +975,7 @@ class SynchronizerManager:
                 "sync_scroll": self._sync_scroll,
                 "sync_keyboard": self._sync_keyboard,
                 "sync_mode": self._sync_mode,
-                "sync_mode_label": "原版同步（页面级，稳定）" if self._sync_mode == "original" else "全窗口同步（实验）",
+                "sync_mode_label": "原版同步（页面级）" if self._sync_mode == "original" else "全窗口同步（全部动作）",
                 "delay_click": self._delay_click,
                 "delay_input": self._delay_input,
                 "replicated_events": self._replicated_count + win32_sync.engine.replicated,
@@ -911,14 +1012,16 @@ class SynchronizerManager:
         sync_clicks: bool = True,
         sync_scroll: bool = True,
         sync_keyboard: bool = True,
-        sync_mode: str = "original",
+        sync_mode: str = "full",
         delay_click: Any = False,
         delay_input: Any = False,
         text: str = "",
         number_min: Any = None,
         number_max: Any = None,
     ) -> dict[str, Any]:
-        sync_mode = "full" if str(sync_mode).lower() in ("full", "win32", "experiment") else "original"
+        sync_mode = "original" if str(sync_mode).lower() in ("original", "page") else "full"
+        # 同步项不再可选：全部动作同步（旧客户端传 false 也忽略）
+        sync_url = sync_clicks = sync_scroll = sync_keyboard = True
         clean_followers = [fid for fid in dict.fromkeys(follower_ids) if fid and fid != master_id]
         if not master_id or not clean_followers:
             raise ValueError("开启同步器需要指定 1 个主控窗口和至少 1 个被控窗口")
@@ -974,9 +1077,11 @@ class SynchronizerManager:
             # （右键菜单错乱/双投递）。页面点击/右键/滚轮/输入/网址
             # 走原版 JS 捕获 + CDP 回放；标签栏/工具栏菜单不同步。
             win32_sync.engine.page_handler = None
+            win32_sync.engine.key_handler = None
             win32_sync.engine.stop()
         elif sys.platform == "win32":
             win32_sync.engine.page_handler = self._page_input_dispatch
+            win32_sync.engine.key_handler = self._key_input_dispatch
             if master_pid and follower_pids:
                 if not win32_sync.engine.start(
                         master_pid, follower_pids,
@@ -993,6 +1098,7 @@ class SynchronizerManager:
 
     def stop(self) -> dict[str, Any]:
         win32_sync.engine.page_handler = None
+        win32_sync.engine.key_handler = None
         win32_sync.engine.stop()
         with self._lock:
             inputs = list(self._follower_inputs.values())
