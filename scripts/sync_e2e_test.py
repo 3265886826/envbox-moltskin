@@ -212,10 +212,19 @@ def main():
         # F12
         send(key(0x7B), key(0x7B, True)); time.sleep(2)
         def devtools():
-            pages = api("GET", f"/api/v1/profiles/{slave}/pages", token=token)
-            s = json.dumps(pages)
-            print("slave pages:", s[:400], flush=True)
-            return "devtools" in s.lower() or None
+            # pages API filters non-page targets; read CDP /json/list raw
+            port_file = DATA / "profiles" / slave / "DevToolsActivePort"
+            print("port file exists:", port_file.exists(), flush=True)
+            if port_file.exists():
+                port = port_file.read_text().splitlines()[0]
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as r:
+                    targets = r.read().decode()
+                print("slave targets:", targets[:600], flush=True)
+                if "devtools" in targets.lower():
+                    return True
+            wins = windows_of_pid(api("GET", "/api/v1/synchronizer/status", token=token)["data"]["win32"]["follower_pids"][0])
+            print("slave windows:", wins, flush=True)
+            return None
         check("f12_devtools", devtools)
         status = api("GET", "/api/v1/synchronizer/status", token=token)["data"]
         print("final counters:", json.dumps(status.get("sync_counters")), flush=True)
