@@ -738,6 +738,9 @@ class Win32SyncEngine:
         # Set by window_manager (persistent CDP Input.dispatchMouseEvent);
         # when None, page clicks fall back to PostMessage on the main HWND.
         self.page_handler: Callable[[int, dict[str, Any]], bool] | None = None
+        # Page-area mouse/wheel belong to the original JS-capture CDP
+        # sync; Win32 only replays Chrome UI + menus + keys.
+        self.delegate_page_to_capture: bool = True
         # Last-seen master menu rect + monotonic ts (menu closes on
         # mouse-up before the queued click is hit-tested).
         self._menu_cache: tuple[tuple[int, int, int, int], float] | None = None
@@ -1546,6 +1549,10 @@ class Win32SyncEngine:
                         self._drop("screen_to_client")
                         continue
                     if classify_client_point(cpt[1], self.page_top_offset) == "page" \
+                            and self.delegate_page_to_capture:
+                        self._count("page_delegated_to_capture")
+                        continue
+                    if classify_client_point(cpt[1], self.page_top_offset) == "page" \
                             and self.page_handler is not None:
                         # Page content: dispatch straight into the follower
                         # renderer via CDP Input (window_manager handler,
@@ -1629,6 +1636,10 @@ class Win32SyncEngine:
                         cpt = self._screen_to_client(u, master_hwnd, x, y)
                         if cpt is None or not (0 <= cpt[0] < mw and 0 <= cpt[1] < mh):
                             self._drop("wheel_outside")
+                            continue
+                        if classify_client_point(cpt[1], self.page_top_offset) == "page" \
+                                and self.delegate_page_to_capture:
+                            self._count("wheel_delegated_to_capture")
                             continue
                         if classify_client_point(cpt[1], self.page_top_offset) == "page" \
                                 and self.page_handler is not None:

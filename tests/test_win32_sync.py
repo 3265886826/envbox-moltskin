@@ -271,12 +271,14 @@ def test_classify_and_page_relative():
     assert page_relative(-5, 50, 1000, 912, 112) == (0.0, 0.0)
 
 
-def test_filter_sync_batch_win32_active_only_fill():
+def test_filter_sync_batch_win32_active_keeps_original_page_sync():
+    # Original Moltskin JS-capture page sync must not be suppressed by
+    # the Win32 UI hook; only keys are delegated to the hook.
     events = [{"type": "click"}, {"type": "wheel", "delta_y": 100},
               {"type": "move"}, {"type": "fill", "value": "x"},
               {"type": "key", "key": "Enter"}]
     batch = filter_sync_batch(events, win32_active=True)
-    assert [e["type"] for e in batch] == ["fill"]
+    assert [e["type"] for e in batch] == ["click", "wheel", "fill"]
 
 
 def test_filter_sync_batch_fallback_coalesces_and_drops_move():

@@ -526,10 +526,12 @@ def filter_sync_batch(events: list[dict[str, Any]], *, win32_active: bool,
                       sync_keyboard: bool = True) -> list[dict[str, Any]]:
     """Decide which JS-captured master events replay via CDP.
 
-    Win32 engine active: it already replays every click/wheel/key
-    (page area via CDP Input dispatch from the hook, Chrome UI/menus
-    via PostMessage), so JS capture only carries committed IME text
-    (fill). Replaying JS click/wheel too would double-fire.
+    Original Moltskin design: JS capture in the master page is the
+    page-sync path (click/wheel/scroll/fill). Win32 hook only covers
+    Chrome UI (tabs/toolbar/menus) and keys, and delegates page-area
+    mouse/wheel to this capture, so both run without double-firing.
+    Suppressing this batch when Win32 was active (v1.0.23-27) killed
+    page sync whenever the hook replay missed.
 
     Win32 inactive (CDP fallback): click/contextmenu/wheel/scroll/fill/
     key replay, but mousemove hover is dropped -- session-per-move
@@ -539,10 +541,8 @@ def filter_sync_batch(events: list[dict[str, Any]], *, win32_active: bool,
     batch: list[dict[str, Any]] = []
     for ev in events or []:
         t = ev.get("type")
-        if win32_active:
-            if t == "fill" and sync_keyboard:
-                batch.append(ev)
-            continue
+        if win32_active and t == "key":
+            continue  # Win32 hook already posts Enter/Escape/Tab
         if t in ("click", "contextmenu") and sync_clicks:
             batch.append(ev)
         elif t == "wheel" and sync_scroll:
